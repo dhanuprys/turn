@@ -66,6 +66,7 @@ source ~/.zshrc
 | `turn next-port` | Finds & prints the next clean, conflict-free port (safe range: `20000-29999`) |
 | `turn config` | Opens your `~/.config/turn` directory in your configured editor (`$EDITOR`, `code`, etc.) |
 | `turn update` | Updates Turn to the latest version. Supports `--check` (`-c`) and `--force` (`-f`) |
+| `turn uninstall` | Uninstalls Turn, cleans shell profiles, and removes binaries. Supports `--purge`, `--yes`, `--dry-run` |
 
 ---
 
@@ -200,6 +201,44 @@ auto_update:
    turn update           # Fast-forwards git and recompiles, or downloads release binary
    turn update --force   # Force rebuild / reinstall
    ```
+
+---
+
+## 🗑️ Uninstallation
+
+If you ever wish to remove Turn from your machine, Turn provides a dedicated uninstaller command that cleans up shell integrations and binaries cleanly:
+
+```bash
+turn uninstall
+```
+
+### Options
+
+| Flag | Description |
+|---|---|
+| `--purge`, `-p` | Also deletes your workspace configurations and `settings.yaml` in `~/.config/turn` |
+| `--yes`, `-y` | Skips confirmation prompts (useful for scripts) |
+| `--dry-run` | Previews files and shell profile lines that would be modified or deleted without making changes |
+
+### Previewing Removal (Dry Run)
+You can see exactly what would be removed prior to deleting anything:
+
+```bash
+turn uninstall --dry-run
+```
+
+### Complete Removal (Purge)
+To delete Turn along with all your workspace YAML configs:
+
+```bash
+turn uninstall --purge
+```
+
+### What `turn uninstall` Does:
+1. **Shell Profile Cleanup**: Automatically finds and removes `turn init` / `turn.sh` integration lines from `~/.zshrc`, `~/.bashrc`, `~/.zprofile`, `~/.bash_profile`, and `~/.profile` while leaving your other aliases and settings intact.
+2. **State Cleanup**: Deletes `.last_update_check` and `.update_available` runtime notification files.
+3. **Workspace Configurations**: Retains `~/.config/turn` by default (or deletes it if `--purge` is specified or confirmed interactively).
+4. **Binary & Directory Removal**: Removes `~/.turn` (if standard installation directory), the active binary `bin/turn`, and the companion `bin/activator` symlink.
 
 ---
 

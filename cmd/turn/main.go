@@ -14,6 +14,7 @@ import (
 	"activator/internal/launcher"
 	"activator/internal/port"
 	"activator/internal/ui"
+	"activator/internal/uninstaller"
 	"activator/internal/updater"
 
 	"github.com/urfave/cli/v2"
@@ -328,7 +329,7 @@ turn() {
             shift
             command turn off "$@"
             ;;
-        ports|-p|--ports|status|list|-l|--list|ls|check|-c|--check|next-port|free-port|allocate|config|init|update|upgrade|help|-h|--help|-v|--version|version)
+        ports|-p|--ports|status|list|-l|--list|ls|check|-c|--check|next-port|free-port|allocate|config|init|update|upgrade|uninstall|help|-h|--help|-v|--version|version)
             command turn "$@"
             ;;
         "")
@@ -392,6 +393,7 @@ if [ -n "$ZSH_VERSION" ]; then
             'next-port:Find and allocate clean, conflict-free ports'
             'config:Open workspace configurations in IDE'
             'update:Update Turn from GitHub'
+            'uninstall:Uninstall Turn and remove shell integrations'
             '-w:Open in dedicated new Terminal window'
             '--new-window:Open in dedicated new Terminal window'
             '--dry-run:Display AppleScript without executing'
@@ -425,7 +427,7 @@ if [ -n "$BASH_VERSION" ]; then
         local cur prev
         cur="${COMP_WORDS[COMP_CWORD]}"
         prev="${COMP_WORDS[COMP_CWORD-1]}"
-        local subcommands="on off ports status check list next-port config update init --help --new-window -w --dry-run"
+        local subcommands="on off ports status check list next-port config update uninstall init --help --new-window -w --dry-run"
         if [ "$COMP_CWORD" -eq 1 ]; then
             local workspaces
             workspaces="$(turn list --raw 2>/dev/null)"
@@ -624,6 +626,33 @@ func main() {
 				Usage: "Emit shell integration script for ~/.zshrc or ~/.bashrc",
 				Action: func(c *cli.Context) error {
 					return runInit()
+				},
+			},
+			{
+				Name:  "uninstall",
+				Usage: "Uninstall Turn, remove shell integrations, and clean state",
+				Flags: []cli.Flag{
+					&cli.BoolFlag{
+						Name:    "purge",
+						Aliases: []string{"p"},
+						Usage:   "Purge personal configurations in ~/.config/turn",
+					},
+					&cli.BoolFlag{
+						Name:    "yes",
+						Aliases: []string{"y"},
+						Usage:   "Skip confirmation prompt",
+					},
+					&cli.BoolFlag{
+						Name:  "dry-run",
+						Usage: "Preview what would be removed without making changes",
+					},
+				},
+				Action: func(c *cli.Context) error {
+					return uninstaller.Uninstall(uninstaller.Options{
+						Purge:  c.Bool("purge"),
+						Yes:    c.Bool("yes"),
+						DryRun: c.Bool("dry-run"),
+					})
 				},
 			},
 		},

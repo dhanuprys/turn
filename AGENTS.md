@@ -38,6 +38,9 @@ The repository is published at **https://github.com/dhanuprys/turn**.
 │   ├── updater/               # Auto-update engine & GitHub release manager
 │   │   ├── updater.go         # Git pull / binary downloader / background checker
 │   │   └── updater_test.go
+│   ├── uninstaller/           # Clean uninstallation & shell cleanup
+│   │   ├── uninstaller.go     # Shell rc scanner/cleaner & file purger
+│   │   └── uninstaller_test.go
 │   └── ui/                    # ANSI colored tables and console formatting
 │       ├── colors.go
 │       ├── table.go
@@ -76,6 +79,7 @@ The primary command syntax is `turn on <workspace>`:
 | `turn list` (`-l`) | Lists all registered workspaces. Pass `--raw` for one-per-line keys. |
 | `turn config` | Opens `~/.config/turn` in the user's editor (`$EDITOR`, `agy-ide`, `code`, or `open`). |
 | `turn update` | Updates Turn to the latest version. Supports `--check` (`-c`) and `--force` (`-f`). |
+| `turn uninstall` | Uninstalls Turn, cleans shell profiles, and removes binaries. Supports `--purge`, `--yes`, `--dry-run`. |
 | `turn init` | Emits shell integration for Zsh **and** Bash with non-blocking background checks. |
 | `turn -v` / `--version` | Prints the CLI version. |
 | `turn <workspace>` | Shorthand defaulting to `turn on <workspace>`. |
@@ -234,6 +238,21 @@ Ignored:
 
 > Note: `/turn` and `/activator` are anchored to the repo root on purpose — an
 > unanchored `turn` pattern would also ignore `cmd/turn/`.
+
+---
+
+## Uninstallation Architecture (`internal/uninstaller`)
+
+Turn provides an automated uninstallation subsystem:
+
+1. **Candidate Shell Files**: Scans `~/.zshrc`, `~/.bashrc`, `~/.zprofile`, `~/.bash_profile`, and `~/.profile`.
+2. **Safe Regex Parsing**: Strips Turn integration lines (`turn init`, `turn.sh`, etc.) without altering any custom aliases or user variables.
+3. **State Files Cleanup**: Removes runtime notification cache files (`.last_update_check`, `.update_available`).
+4. **Workspace Config Preservation vs. Purge**:
+   - Default: Keeps `~/.config/turn` intact so user configs are safe if reinstalled later.
+   - With `--purge` (`-p`): Deletes `~/.config/turn` entirely.
+5. **Binary & Installation Removal**: Deletes `~/.turn` (if standard directory), the executable (`bin/turn`), and companion symlink (`bin/activator`).
+6. **Dry Run**: Pass `--dry-run` to preview all shell line removals and file deletions without touching anything.
 
 ---
 
