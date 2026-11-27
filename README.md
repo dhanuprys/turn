@@ -65,7 +65,7 @@ source ~/.zshrc
 | `turn list` | Lists all available workspaces |
 | `turn next-port` | Finds & prints the next clean, conflict-free port (safe range: `20000-29999`) |
 | `turn config` | Opens your `~/.config/turn` directory in your configured editor (`$EDITOR`, `code`, etc.) |
-| `turn update` | Pulls the latest version from GitHub and recompiles/updates automatically |
+| `turn update` | Updates Turn to the latest version. Supports `--check` (`-c`) and `--force` (`-f`) |
 
 ---
 
@@ -176,22 +176,30 @@ port_allocation:
     - 27017    # MongoDB
     - 5000     # macOS AirPlay
     - 7000     # macOS Control Center
+
+auto_update:
+  enabled: true        # Enable background update checks (default: true)
+  interval_hours: 24   # Check frequency in hours (default: 24)
 ```
 
 ---
 
 ## 🔄 How Auto-Updating Works
 
-1. **Daily Background Check**: When opening a terminal session, `turn.sh` checks once every 24 hours in a detached background subshell (`git fetch origin main`). It **never adds startup latency** to your terminal.
-2. **Notification**: If an update is detected, Turn gently displays:
+1. **Daily Non-Blocking Background Check**: When opening a terminal session (`eval "$(turn init)"` or `source turn.sh`), Turn checks once every 24 hours in a detached background process (`turn update --background`). It **never adds startup latency** to your shell.
+2. **Notification**: If an update is detected, Turn displays a gentle tip on your next shell launch:
    ```text
    💡 A new version of Turn is available! Run turn update to upgrade.
    ```
-3. **One-Command Upgrade**:
+3. **Checking Upstream**:
    ```bash
-   turn update
+   turn update --check   # Or turn update -c
    ```
-   This fast-forwards the repository and recompiles the binary in seconds.
+4. **Upgrading**:
+   ```bash
+   turn update           # Fast-forwards git and recompiles, or downloads release binary
+   turn update --force   # Force rebuild / reinstall
+   ```
 
 ---
 

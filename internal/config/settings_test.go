@@ -98,4 +98,36 @@ port_allocation:
 	if !found55 {
 		t.Errorf("expected reserved port 25555 to be present in reserved list")
 	}
+
+	// Test default auto-update settings
+	if !settings.IsAutoUpdateEnabled() {
+		t.Errorf("expected auto-update to be enabled by default")
+	}
+	if settings.GetAutoUpdateIntervalHours() != 24 {
+		t.Errorf("expected default interval to be 24h, got %d", settings.GetAutoUpdateIntervalHours())
+	}
+}
+
+func TestLoadSettingsAutoUpdateCustom(t *testing.T) {
+	tempDir := t.TempDir()
+	content := `
+auto_update:
+  enabled: false
+  interval_hours: 12
+`
+	if err := os.WriteFile(filepath.Join(tempDir, "settings.yaml"), []byte(content), 0644); err != nil {
+		t.Fatalf("failed to write test settings: %v", err)
+	}
+
+	settings, err := LoadSettings(tempDir)
+	if err != nil {
+		t.Fatalf("failed to load settings: %v", err)
+	}
+
+	if settings.IsAutoUpdateEnabled() {
+		t.Errorf("expected auto-update to be disabled")
+	}
+	if settings.GetAutoUpdateIntervalHours() != 12 {
+		t.Errorf("expected interval to be 12h, got %d", settings.GetAutoUpdateIntervalHours())
+	}
 }

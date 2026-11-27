@@ -37,35 +37,7 @@ if [ ! -f "$TURN_DIR/bin/turn" ]; then
     fi
 fi
 
-# 2. Non-blocking daily background update check (every 24 hours)
-if [ -d "$TURN_DIR/.git" ] && command -v git >/dev/null 2>&1; then
-    CHECK_FILE="$TURN_DIR/.last_update_check"
-    NOW=$(date +%s)
-    LAST_CHECK=0
-    [ -f "$CHECK_FILE" ] && LAST_CHECK=$(cat "$CHECK_FILE" 2>/dev/null || echo 0)
-
-    # 86400 seconds = 24 hours
-    if [ $((NOW - LAST_CHECK)) -ge 86400 ]; then
-        echo "$NOW" > "$CHECK_FILE"
-        (
-            cd "$TURN_DIR" && \
-            git fetch --quiet origin main 2>/dev/null && \
-            LOCAL=$(git rev-parse HEAD 2>/dev/null) && \
-            REMOTE=$(git rev-parse origin/main 2>/dev/null) && \
-            if [ "$LOCAL" != "$REMOTE" ] && [ -n "$REMOTE" ]; then
-                touch "$TURN_DIR/.update_available"
-            else
-                rm -f "$TURN_DIR/.update_available"
-            fi
-        ) >/dev/null 2>&1 &
-    fi
-
-    if [ -f "$TURN_DIR/.update_available" ]; then
-        printf "\033[1;33m💡 A new version of Turn is available!\033[0m Run \033[0;36mturn update\033[0m to upgrade.\n" >&2
-    fi
-fi
-
-# 3. Initialize shell integration (functions and completions)
+# 2. Initialize shell integration, completions, and background update checks
 if [ -x "$TURN_DIR/bin/turn" ]; then
     eval "$("$TURN_DIR/bin/turn" init 2>/dev/null)"
 fi

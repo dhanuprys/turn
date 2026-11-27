@@ -1,17 +1,20 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"activator/internal/config"
 	"activator/internal/launcher"
 	"activator/internal/port"
 	"activator/internal/ui"
+	"activator/internal/updater"
 
 	"github.com/urfave/cli/v2"
 )
@@ -258,53 +261,34 @@ func runConfig() error {
 	return cmd.Run()
 }
 
-func runUpdate() error {
-	fmt.Fprintf(os.Stderr, "%s╔══════════════════════════════════════════════╗%s\n", ui.Cyan, ui.Reset)
-	fmt.Fprintf(os.Stderr, "%s║%s  %s🔄 Updating Turn from GitHub...%s\n", ui.Cyan, ui.Reset, ui.Bold, ui.Reset)
-	fmt.Fprintf(os.Stderr, "%s╚══════════════════════════════════════════════╝%s\n", ui.Cyan, ui.Reset)
+func runUpdate(c *cli.Context, configDirs []string) error {
+	if c.Bool("background") {
+		settings, _ := config.LoadSettings(configDirs...)
+		return updater.BackgroundCheck(settings)
+	}
 
-	var repoDir string
-	if env := os.Getenv("TURN_HOME"); env != "" {
-		repoDir = config.ExpandPath(env)
-	} else if exePath, err := os.Executable(); err == nil {
-		exeDir := filepath.Dir(exePath)
-		if info, err := os.Stat(filepath.Join(exeDir, "..", ".git")); err == nil && info.IsDir() {
-			repoDir = filepath.Clean(filepath.Join(exeDir, ".."))
-		} else if info, err := os.Stat(filepath.Join(exeDir, ".git")); err == nil && info.IsDir() {
-			repoDir = exeDir
+	if c.Bool("check") {
+		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		defer cancel()
+
+		fmt.Fprintf(os.Stderr, "  %s► Checking for Turn updates...%s\n", ui.Cyan, ui.Reset)
+		repoDir := updater.ResolveRepoDir()
+		status, err := updater.CheckUpdate(ctx, repoDir)
+		if err != nil {
+			return fmt.Errorf("failed to check for updates: %w", err)
 		}
-	}
 
-	if repoDir == "" {
-		repoDir = config.ExpandPath("~/DevSpace/activator")
-	}
-
-	if _, err := os.Stat(filepath.Join(repoDir, ".git")); err != nil {
-		return fmt.Errorf("Turn repository not found at %s. Please run 'git pull' manually in your clone directory", repoDir)
-	}
-
-	cmd := exec.Command("git", "pull", "--ff-only", "origin", "main")
-	cmd.Dir = repoDir
-	cmd.Stdout = os.Stderr
-	cmd.Stderr = os.Stderr
-	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("failed to pull updates: %w", err)
-	}
-
-	if _, err := exec.LookPath("go"); err == nil {
-		fmt.Fprintf(os.Stderr, "  %s► Recompiling Turn binary...%s\n", ui.Yellow, ui.Reset)
-		buildCmd := exec.Command("go", "build", "-o", filepath.Join(repoDir, "bin", "turn"), "./cmd/turn")
-		buildCmd.Dir = repoDir
-		buildCmd.Stdout = os.Stderr
-		buildCmd.Stderr = os.Stderr
-		if err := buildCmd.Run(); err != nil {
-			return fmt.Errorf("failed to recompile binary: %w", err)
+		if status.UpToDate {
+			fmt.Fprintf(os.Stderr, "  %s✔ Turn is up to date (%s).%s\n", ui.Green, status.Current, ui.Reset)
+		} else {
+			fmt.Fprintf(os.Stderr, "  %s💡 A new version is available! (%s → %s)%s\n", ui.Yellow, status.Current, status.Latest, ui.Reset)
+			fmt.Fprintf(os.Stderr, "  %sRun 'turn update' to upgrade.%s\n", ui.Cyan, ui.Reset)
 		}
-		_ = os.Symlink("turn", filepath.Join(repoDir, "bin", "activator"))
+		return nil
 	}
 
-	fmt.Fprintf(os.Stderr, "  %s✔ Turn successfully updated to the latest version!%s\n", ui.Green, ui.Reset)
-	return nil
+	force := c.Bool("force")
+	return updater.ApplyUpdate(force)
 }
 
 func runInit() error {
@@ -319,6 +303,12 @@ func runInit() error {
 # https://github.com/dhanuprys/turn
 
 export PATH="%s:$PATH"
+
+# Non-blocking background update notification & check
+if [ -f "$HOME/.config/turn/.update_available" ]; then
+    printf "\033[1;33m💡 A new version of Turn is available!\033[0m Run \033[0;36mturn update\033[0m to upgrade.\n" >&2
+fi
+(command turn update --background >/dev/null 2>&1 &)
 
 turn() {
     local cmd="$1"
@@ -338,7 +328,7 @@ turn() {
             shift
             command turn off "$@"
             ;;
-        ports|-p|--ports|status|list|-l|--list|ls|check|-c|--check|next-port|free-port|allocate|config|init|update|help|-h|--help|-v|--version|version)
+        ports|-p|--ports|status|list|-l|--list|ls|check|-c|--check|next-port|free-port|allocate|config|init|update|upgrade|help|-h|--help|-v|--version|version)
             command turn "$@"
             ;;
         "")
@@ -607,8 +597,26 @@ func main() {
 				Name:    "update",
 				Aliases: []string{"upgrade"},
 				Usage:   "Update Turn to the latest version from GitHub",
+				Flags: []cli.Flag{
+					&cli.BoolFlag{
+						Name:    "check",
+						Aliases: []string{"c"},
+						Usage:   "Check if an update is available without applying it",
+					},
+					&cli.BoolFlag{
+						Name:    "force",
+						Aliases: []string{"f"},
+						Usage:   "Force reinstall or recompile even if already up to date",
+					},
+					&cli.BoolFlag{
+						Name:    "background",
+						Aliases: []string{"b"},
+						Usage:   "Internal non-blocking background check",
+						Hidden:  true,
+					},
+				},
 				Action: func(c *cli.Context) error {
-					return runUpdate()
+					return runUpdate(c, getConfigDirs(c))
 				},
 			},
 			{
@@ -646,7 +654,7 @@ func main() {
 				case "config", "edit":
 					return runConfig()
 				case "update", "upgrade":
-					return runUpdate()
+					return runUpdate(c, dirs)
 				case "init":
 					return runInit()
 				default:

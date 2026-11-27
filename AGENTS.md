@@ -35,6 +35,9 @@ The repository is published at **https://github.com/dhanuprys/turn**.
 │   │   ├── scanner_test.go
 │   │   ├── allocator.go       # Safe port allocator & consecutive range finder
 │   │   └── allocator_test.go
+│   ├── updater/               # Auto-update engine & GitHub release manager
+│   │   ├── updater.go         # Git pull / binary downloader / background checker
+│   │   └── updater_test.go
 │   └── ui/                    # ANSI colored tables and console formatting
 │       ├── colors.go
 │       ├── table.go
@@ -72,8 +75,8 @@ The primary command syntax is `turn on <workspace>`:
 | `turn next-port` | Finds and allocates clean, conflict-free ports from the safe range (`20000-29999`). Supports `-n`, `-c`, `-s`, `-r`, `--json`. |
 | `turn list` (`-l`) | Lists all registered workspaces. Pass `--raw` for one-per-line keys. |
 | `turn config` | Opens `~/.config/turn` in the user's editor (`$EDITOR`, `agy-ide`, `code`, or `open`). |
-| `turn update` | `git pull --ff-only` from GitHub then recompiles `bin/turn`. |
-| `turn init` | Emits shell integration for Zsh **and** Bash (functions + completions). |
+| `turn update` | Updates Turn to the latest version. Supports `--check` (`-c`) and `--force` (`-f`). |
+| `turn init` | Emits shell integration for Zsh **and** Bash with non-blocking background checks. |
 | `turn -v` / `--version` | Prints the CLI version. |
 | `turn <workspace>` | Shorthand defaulting to `turn on <workspace>`. |
 | `boot <workspace>` | Backward-compatible alias for `turn on <workspace>`. |
@@ -177,9 +180,9 @@ source "$HOME/.turn/turn.sh"
 
 1. **Resolve repo root** in both Zsh (`${(%):-%x}`) and Bash (`${BASH_SOURCE[0]}`), exporting `TURN_HOME`.
 2. **Bootstrap the binary** if `bin/turn` is missing: compile with `go build` when Go is available, otherwise download the matching release asset (`turn-darwin-arm64` / `turn-darwin-amd64`) from GitHub.
-3. **Non-blocking auto-update check** (max once per 24h, tracked via `.last_update_check`): runs `git fetch` in a detached background subshell, touches `.update_available` when behind, and prints a one-line upgrade hint. Never blocks shell startup.
+3. **Non-blocking auto-update check** (max once per 24h, tracked via `~/.config/turn/.last_update_check`): runs `turn update --background` in a detached background subshell, touches `.update_available` when behind, and prints a one-line upgrade hint. Never blocks shell startup.
 
-### Manual / legacy (binary path init)
+### Manual / direct (binary path init)
 
 ```zsh
 eval "$($HOME/DevSpace/activator/bin/turn init 2>/dev/null)" || true
@@ -188,9 +191,10 @@ eval "$($HOME/DevSpace/activator/bin/turn init 2>/dev/null)" || true
 `turn init` emits:
 
 1. `bin/` prepended to `$PATH` (enabling `turn` globally).
-2. The `turn()` shell function: runs `turn on <workspace>`, captures stdout, and `cd`s into the returned directory; passes through `off`, `ports`, `check`, `list`, `config`, `update`, `init`, `-v`.
-3. Backward-compatibility aliases: `boot` $\rightarrow$ `turn on`, `boot-config` $\rightarrow$ `turn config`.
-4. Zsh completion (`compdef _turn_completion`) **and** Bash completion (`complete -F _turn_bash_completion`), both listing subcommands plus live workspace keys from `turn list --raw`.
+2. Non-blocking daily background update check & notification hook (`turn update --background`).
+3. The `turn()` shell function: runs `turn on <workspace>`, captures stdout, and `cd`s into the returned directory; passes through `off`, `ports`, `check`, `list`, `next-port`, `config`, `update`, `init`, `-v`.
+4. Backward-compatibility aliases: `boot` $\rightarrow$ `turn on`, `boot-config` $\rightarrow$ `turn config`.
+5. Zsh completion (`compdef _turn_completion`) **and** Bash completion (`complete -F _turn_bash_completion`), both listing subcommands plus live workspace keys from `turn list --raw`.
 
 ---
 

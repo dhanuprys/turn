@@ -40,6 +40,29 @@ var DefaultReservedPorts = []int{
 // Settings represents global Turn configuration loaded from ~/.config/turn/settings.yaml
 type Settings struct {
 	PortAllocation PortAllocationSettings `yaml:"port_allocation"`
+	AutoUpdate     AutoUpdateSettings     `yaml:"auto_update"`
+}
+
+// AutoUpdateSettings defines rules for background update checks and alerts.
+type AutoUpdateSettings struct {
+	Enabled       *bool `yaml:"enabled,omitempty"`
+	IntervalHours int   `yaml:"interval_hours,omitempty"`
+}
+
+// IsAutoUpdateEnabled returns true unless explicitly set to false in settings.
+func (s *Settings) IsAutoUpdateEnabled() bool {
+	if s.AutoUpdate.Enabled != nil {
+		return *s.AutoUpdate.Enabled
+	}
+	return true
+}
+
+// GetAutoUpdateIntervalHours returns the check frequency in hours (default: 24).
+func (s *Settings) GetAutoUpdateIntervalHours() int {
+	if s.AutoUpdate.IntervalHours > 0 {
+		return s.AutoUpdate.IntervalHours
+	}
+	return 24
 }
 
 // PortAllocationSettings defines rules for finding and assigning clean ports.
