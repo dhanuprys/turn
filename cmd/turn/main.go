@@ -193,6 +193,77 @@ func runList(c *cli.Context, configDirs []string) error {
 	return nil
 }
 
+func runShow(c *cli.Context, configDirs []string, target string) error {
+	rawFlag := c.Bool("raw")
+	pathFlag := c.Bool("path")
+	jsonFlag := c.Bool("json")
+
+	// Parse arguments flexibly so flags can follow positional target (e.g. `turn show momenu --raw`)
+	args := c.Args().Slice()
+	for _, arg := range args {
+		switch arg {
+		case "-r", "--raw":
+			rawFlag = true
+		case "-p", "--path":
+			pathFlag = true
+		case "--json":
+			jsonFlag = true
+		default:
+			if !strings.HasPrefix(arg, "-") && target == "" {
+				target = arg
+			}
+		}
+	}
+
+	if target == "" {
+		return fmt.Errorf("no workspace specified. Usage: turn show <workspace> [--raw|--path|--json]\nRun 'turn list' to see available workspaces")
+	}
+
+	ws, err := config.FindWorkspace(target, configDirs...)
+	if err != nil {
+		return err
+	}
+
+	rawBytes, err := os.ReadFile(ws.ConfigPath)
+	if err != nil {
+		return fmt.Errorf("failed to read config file at %s: %w", ws.ConfigPath, err)
+	}
+	rawYAML := string(rawBytes)
+
+	// Flag 1: Print file path only
+	if pathFlag {
+		fmt.Println(ws.ConfigPath)
+		return nil
+	}
+
+	// Flag 2: Print pure raw YAML only
+	if rawFlag {
+		fmt.Print(rawYAML)
+		return nil
+	}
+
+	// Flag 3: Print parsed JSON
+	if jsonFlag {
+		data, err := json.MarshalIndent(ws, "", "  ")
+		if err != nil {
+			return fmt.Errorf("failed to marshal workspace to json: %w", err)
+		}
+		fmt.Println(string(data))
+		return nil
+	}
+
+	// Default behavior:
+	// If stdout is not a TTY (piped or redirected), output pure raw YAML directly
+	if !ui.IsTerminal(os.Stdout) {
+		fmt.Print(rawYAML)
+		return nil
+	}
+
+	// Interactive TTY: Print formatted card
+	ui.PrintWorkspaceShow(os.Stdout, ws, rawYAML)
+	return nil
+}
+
 func runNextPort(c *cli.Context, configDirs []string) error {
 	settings, err := config.LoadSettings(configDirs...)
 	if err != nil {
@@ -544,7 +615,7 @@ turn() {
             shift
             command turn off "$@"
             ;;
-        ports|-p|--ports|status|list|-l|--list|ls|check|-c|--check|next-port|free-port|allocate|snippet|prompt|example|examples|config|init|update|upgrade|uninstall|help|-h|--help|-v|--version|version)
+        ports|-p|--ports|status|list|-l|--list|ls|check|-c|--check|show|inspect|cat|info|view|next-port|free-port|allocate|snippet|prompt|example|examples|config|init|update|upgrade|uninstall|help|-h|--help|-v|--version|version)
             command turn "$@"
             ;;
         "")
@@ -575,6 +646,9 @@ boot() {
             shift
             turn check "$@"
             ;;
+        show|inspect|cat|info|view)
+            turn "$@"
+            ;;
         -s|--stop|stop|off|down)
             shift
             turn off "$@"
@@ -604,6 +678,8 @@ if [ -n "$ZSH_VERSION" ]; then
             'ports:Display global port allocation map and detect collisions'
             'status:Display global port allocation map and detect collisions'
             'check:Audit port availability and conflicts for a workspace'
+            'show:Inspect raw configuration, file path, or JSON for a workspace'
+            'inspect:Inspect raw configuration, file path, or JSON for a workspace'
             'list:List all available workspace configurations'
             'next-port:Allocate clean, conflict-free ports from safe band (20000-29999)'
             'snippet:Inject or generate architecture snippet for AI coding agents'
@@ -646,14 +722,14 @@ if [ -n "$BASH_VERSION" ]; then
         local cur prev
         cur="${COMP_WORDS[COMP_CWORD]}"
         prev="${COMP_WORDS[COMP_CWORD-1]}"
-        local subcommands="on off ports status check list next-port snippet prompt example examples config update uninstall init --help --new-window -w --dry-run"
+        local subcommands="on off ports status check show inspect list next-port snippet prompt example examples config update uninstall init --help --new-window -w --dry-run"
         if [ "$COMP_CWORD" -eq 1 ]; then
             local workspaces
             workspaces="$(turn list --raw 2>/dev/null)"
             COMPREPLY=($(compgen -W "${subcommands} ${workspaces}" -- "$cur"))
         elif [ "$COMP_CWORD" -eq 2 ]; then
             case "$prev" in
-                on|off|check|snippet|prompt)
+                on|off|check|show|inspect|cat|info|view|snippet|prompt)
                     local workspaces
                     workspaces="$(turn list --raw 2>/dev/null)"
                     COMPREPLY=($(compgen -W "${workspaces}" -- "$cur"))
@@ -686,6 +762,7 @@ func main() {
   %son, boot%s            Boot workspace services and redirect shell
   %soff, stop%s           Gracefully terminate services on workspace ports
   %scheck, -c%s           Audit port availability and detect conflicts
+  %sshow, inspect%s       Inspect workspace configuration, YAML, or path
   %slist, ls%s            List all registered workspace profiles
   %sports, status%s       Display global port allocation & conflict matrix
   %snext-port%s           Allocate clean, conflict-free port (20000-29999)
@@ -709,6 +786,7 @@ func main() {
 		ui.Green+ui.Bold, ui.Reset,
 		ui.Amber+ui.Bold, ui.Reset,
 		ui.Sky+ui.Bold, ui.Reset,
+		ui.Violet+ui.Bold, ui.Reset,
 		ui.Mint+ui.Bold, ui.Reset,
 		ui.Cyan+ui.Bold, ui.Reset,
 		ui.Violet+ui.Bold, ui.Reset,
@@ -817,6 +895,33 @@ func main() {
 				Description: "Verifies whether each service port in the target workspace is free or already bound by an active process.",
 				Action: func(c *cli.Context) error {
 					return runCheck(c, getConfigDirs(c), getFirstTarget(c))
+				},
+			},
+			{
+				Name:      "show",
+				Aliases:   []string{"inspect", "info", "cat", "view"},
+				Usage:     "Inspect raw YAML configuration, file path, or JSON for a workspace",
+				ArgsUsage: "<workspace>",
+				Description: "Displays the workspace's YAML configuration with syntax styling and metadata,\n" +
+					"or outputs raw YAML / JSON / file path for scripting and piping.",
+				Flags: []cli.Flag{
+					&cli.BoolFlag{
+						Name:    "raw",
+						Aliases: []string{"r"},
+						Usage:   "Print pure raw YAML content without borders or colors (ideal for piping)",
+					},
+					&cli.BoolFlag{
+						Name:    "path",
+						Aliases: []string{"p"},
+						Usage:   "Print only the absolute file path to the workspace YAML file",
+					},
+					&cli.BoolFlag{
+						Name:  "json",
+						Usage: "Output parsed workspace model as formatted JSON",
+					},
+				},
+				Action: func(c *cli.Context) error {
+					return runShow(c, getConfigDirs(c), getFirstTarget(c))
 				},
 			},
 			{

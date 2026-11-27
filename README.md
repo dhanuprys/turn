@@ -66,6 +66,7 @@ source ~/.zshrc
 | `turn off <workspace>` | Gracefully stops all running services listening on workspace ports |
 | `turn ports` (or `turn status`) | Displays global port allocation map, active listeners, and detects collisions |
 | `turn check <workspace>` | Checks port availability and identifies conflicts for a specific workspace |
+| `turn show <workspace>` (or `inspect`) | Inspects YAML configuration, file path (`--path`), or raw output (`--raw`) |
 | `turn list` | Lists all available workspaces |
 | `turn example` (or `examples`) | Shows available workspace templates; inspect with `turn example <name>` or copy with `--copy` |
 | `turn next-port` | Finds & prints the next clean, conflict-free port (safe range: `20000-29999`) |
@@ -146,6 +147,26 @@ You can organize workspaces into subdirectories inside `projects/`:
     └── work/
         ├── api.yaml       # -> turn on work/api
         └── all.yaml       # -> turn on work/all
+```
+
+### Inspecting Workspace Configurations (`turn show`)
+
+You can inspect any workspace configuration without opening an editor:
+
+```bash
+# View interactive styled configuration card with line numbers and metadata
+turn show momenu
+
+# Output pure raw YAML directly (ideal for piping or redirecting)
+turn show momenu --raw > momenu.yaml
+turn show momenu | grep port
+
+# Get only the absolute file path
+turn show momenu --path
+# -> /Users/dhanu/.config/turn/projects/momenu.yaml
+
+# Output parsed workspace model as JSON
+turn show momenu --json
 ```
 
 ---

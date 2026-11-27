@@ -43,8 +43,14 @@ The repository is published at **https://github.com/dhanuprys/turn**.
 │   │   └── uninstaller_test.go
 │   └── ui/                    # ANSI colored tables and console formatting
 │       ├── colors.go
+│       ├── box.go             # Modern rounded card component & string layout
+│       ├── box_test.go
 │       ├── table.go
 │       ├── table_test.go
+│       ├── show.go            # Workspace config inspector & YAML formatter
+│       ├── show_test.go
+│       ├── example.go         # Starter templates viewer & table
+│       ├── example_test.go
 │       ├── snippet.go         # AI agent Markdown snippet & AGENTS.md updater
 │       └── snippet_test.go
 ├── configs/
@@ -77,6 +83,7 @@ The primary command syntax is `turn on <workspace>`:
 | `turn off <workspace>` | Gracefully stops all active services listening on that workspace's ports (`SIGTERM` $\rightarrow$ `SIGKILL`). |
 | `turn ports` or `turn status` (`-p`) | Displays global port allocation map, active listeners, and detects cross-workspace collisions. |
 | `turn check <workspace>` (`-c`) | Checks port availability and identifies conflicts specifically for that workspace. |
+| `turn show <workspace>` (or `inspect`) | Inspects YAML configuration with line numbers & metadata, or outputs raw YAML (`--raw`), file path (`--path`), or JSON (`--json`). |
 | `turn next-port` | Finds and allocates clean, conflict-free ports from the safe range (`20000-29999`). Supports `-n`, `-c`, `-s`, `-r`, `--json`. |
 | `turn snippet <workspace>` | Generates Markdown documentation snippet for AI agents (`AGENTS.md`). Supports `-w`, `-c`, `-f`. |
 | `turn list` (`-l`) | Lists all registered workspaces. Pass `--raw` for one-per-line keys. |
