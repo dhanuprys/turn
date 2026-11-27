@@ -152,12 +152,15 @@ func PrintList(w io.Writer, workspaces []*config.Workspace) {
 		fmt.Fprintf(w, "  %s%s%s\n", Green, ws.Key, Reset)
 	}
 	fmt.Fprintln(w)
-	fmt.Fprintf(w, "%sUsage:%s\n", Dim, Reset)
-	fmt.Fprintf(w, "%s  turn on <config-name>%s\n", Dim, Reset)
-	fmt.Fprintf(w, "%s  turn on -w <config-name>     (open in dedicated window)%s\n", Dim, Reset)
-	fmt.Fprintf(w, "%s  turn off <config-name>        (stop running services)%s\n", Dim, Reset)
-	fmt.Fprintf(w, "%s  turn check <config-name>      (check port availability)%s\n", Dim, Reset)
-	fmt.Fprintf(w, "%s  turn ports                    (global port map & conflicts)%s\n", Dim, Reset)
+	fmt.Fprintf(w, "%sCommands:%s\n", Dim, Reset)
+	fmt.Fprintf(w, "  %sturn on <workspace>%s             Boot workspace services in Terminal tabs\n", Cyan, Reset)
+	fmt.Fprintf(w, "  %sturn on -w <workspace>%s          Boot workspace in a dedicated new Terminal window\n", Cyan, Reset)
+	fmt.Fprintf(w, "  %sturn off <workspace>%s            Gracefully stop services on workspace ports\n", Cyan, Reset)
+	fmt.Fprintf(w, "  %sturn check <workspace>%s          Audit port availability for workspace\n", Cyan, Reset)
+	fmt.Fprintf(w, "  %sturn snippet <workspace> -w%s     Inject architecture snippet into AGENTS.md for AI agents\n", Cyan, Reset)
+	fmt.Fprintf(w, "  %sturn ports%s                       Display global port map & detect cross-workspace conflicts\n", Cyan, Reset)
+	fmt.Fprintf(w, "  %sturn next-port%s                   Allocate clean, conflict-free port from safe range (20000-29999)\n", Cyan, Reset)
+	fmt.Fprintf(w, "  %sturn examples%s                    Inspect or copy starter workspace templates\n", Cyan, Reset)
 }
 
 // PrintCheck prints the port availability audit for a single workspace.

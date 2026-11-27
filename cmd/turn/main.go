@@ -557,23 +557,23 @@ if [ -n "$ZSH_VERSION" ]; then
         workspaces=(${(f)"$(turn list --raw 2>/dev/null)"})
 
         subcommands=(
-            'on:Turn on workspace services in Terminal'
-            'off:Turn off workspace services (graceful shutdown)'
-            'ports:Show global port allocation & conflict map'
-            'status:Show global port allocation & conflict map'
-            'check:Check port availability for a workspace'
-            'list:List all available workspaces'
-            'next-port:Find and allocate clean, conflict-free ports'
-            'snippet:Generate markdown AGENTS.md snippet for a workspace'
-            'prompt:Generate markdown AGENTS.md snippet for a workspace'
-            'example:Show workspace configuration examples and templates'
-            'examples:Show workspace configuration examples and templates'
-            'config:Open workspace configurations in IDE'
-            'update:Update Turn from GitHub'
-            'uninstall:Uninstall Turn and remove shell integrations'
+            'on:Boot workspace services in Terminal tabs and cd to root'
+            'off:Gracefully stop active processes on workspace ports'
+            'ports:Display global port allocation map and detect collisions'
+            'status:Display global port allocation map and detect collisions'
+            'check:Audit port availability and conflicts for a workspace'
+            'list:List all available workspace configurations'
+            'next-port:Allocate clean, conflict-free ports from safe band (20000-29999)'
+            'snippet:Inject or generate architecture snippet for AI coding agents'
+            'prompt:Inject or generate architecture snippet for AI coding agents'
+            'example:Inspect, list, or copy starter workspace templates'
+            'examples:Inspect, list, or copy starter workspace templates'
+            'config:Open ~/.config/turn in editor or IDE'
+            'update:Update Turn to latest release from GitHub'
+            'uninstall:Uninstall Turn, clean shell profiles, and remove binaries'
             '-w:Open in dedicated new Terminal window'
             '--new-window:Open in dedicated new Terminal window'
-            '--dry-run:Display AppleScript without executing'
+            '--dry-run:Preview AppleScript commands without executing'
             '-h:Display help'
             '--help:Display help'
         )
@@ -634,49 +634,54 @@ func main() {
 	app := &cli.App{
 		Name:    "turn",
 		Version: "1.0.0",
-		Usage:   "Turn on and off macOS development workspace stacks with port management",
+		Usage:   "High-performance macOS workspace launcher, development orchestrator & port manager",
+		Description: "Turn orchestrates multi-service local development stacks across tabbed macOS Terminal sessions,\n" +
+			"audits network ports concurrently, prevents address collisions, and provides deterministic\n" +
+			"project context to AI coding agents (OpenCode, Claude Code, Cursor, Copilot).",
 		Flags: []cli.Flag{
 			&cli.StringFlag{
 				Name:    "config-dir",
-				Usage:   "Path to workspace configs directory (defaults to ~/.config/turn and configs/)",
+				Usage:   "Directory containing workspace YAML configs (default: ~/.config/turn/projects)",
 				EnvVars: []string{"TURN_CONFIG_DIR", "ACTIVATOR_CONFIG_DIR"},
 			},
 			&cli.BoolFlag{
 				Name:    "new-window",
 				Aliases: []string{"w"},
-				Usage:   "Launch workspace in a dedicated new Terminal window",
+				Usage:   "Launch workspace services in a dedicated new macOS Terminal window",
 			},
 			&cli.BoolFlag{
 				Name:  "dry-run",
-				Usage: "Display AppleScript and commands without launching",
+				Usage: "Preview generated AppleScript commands and paths without executing",
 			},
 			&cli.BoolFlag{
 				Name:    "list",
 				Aliases: []string{"l"},
-				Usage:   "List all available workspaces",
+				Usage:   "List all registered workspaces (pass --raw for machine-readable keys)",
 			},
 			&cli.BoolFlag{
 				Name:    "ports",
 				Aliases: []string{"p"},
-				Usage:   "Show global port allocation & conflict map",
+				Usage:   "Display global port allocation map, active listeners, and multi-workspace collisions",
 			},
 			&cli.StringFlag{
 				Name:    "check",
 				Aliases: []string{"c"},
-				Usage:   "Check port availability for a workspace",
+				Usage:   "Check port availability and identify process conflicts for a workspace",
 			},
 			&cli.StringFlag{
 				Name:    "stop",
 				Aliases: []string{"s"},
-				Usage:   "Stop running services on workspace ports",
+				Usage:   "Gracefully terminate running services listening on workspace ports",
 			},
 		},
 		Commands: []*cli.Command{
 			{
 				Name:      "on",
 				Aliases:   []string{"boot", "start", "up"},
-				Usage:     "Turn on workspace services in Terminal tabs",
+				Usage:     "Boot workspace services in macOS Terminal tabs and cd shell to project root",
 				ArgsUsage: "<workspace>",
+				Description: "Loads the workspace profile from ~/.config/turn/projects/<workspace>.yaml, checks for port conflicts,\n" +
+					"and spawns each service in a dedicated Terminal.app tab in a single fast AppleScript batch.",
 				Flags: []cli.Flag{
 					&cli.BoolFlag{
 						Name:    "new-window",
@@ -685,7 +690,7 @@ func main() {
 					},
 					&cli.BoolFlag{
 						Name:  "dry-run",
-						Usage: "Display AppleScript without executing",
+						Usage: "Preview generated AppleScript without launching Terminal tabs",
 					},
 				},
 				Action: func(c *cli.Context) error {
@@ -695,8 +700,10 @@ func main() {
 			{
 				Name:      "off",
 				Aliases:   []string{"stop", "down"},
-				Usage:     "Turn off running services on workspace ports",
+				Usage:     "Gracefully terminate all running services listening on workspace ports",
 				ArgsUsage: "<workspace>",
+				Description: "Finds all active process listeners bound to ports declared in the workspace configuration\n" +
+					"and sends SIGTERM (with SIGKILL escalation after 3s).",
 				Action: func(c *cli.Context) error {
 					return runOff(c, getConfigDirs(c), getFirstTarget(c))
 				},
@@ -704,7 +711,9 @@ func main() {
 			{
 				Name:    "ports",
 				Aliases: []string{"status", "-p", "--ports"},
-				Usage:   "Show global port allocation & conflict map",
+				Usage:   "Display global port allocation map, active listeners, and detect cross-workspace collisions",
+				Description: "Concurrently scans every port configured across all workspace YAML files using TCP loopback probes\n" +
+					"(~15ms total scan time) and identifies listening PIDs and command names.",
 				Action: func(c *cli.Context) error {
 					return runPorts(c, getConfigDirs(c))
 				},
@@ -712,8 +721,9 @@ func main() {
 			{
 				Name:      "check",
 				Aliases:   []string{"-c", "--check"},
-				Usage:     "Check port availability and detect conflicts for a workspace",
+				Usage:     "Audit port availability and detect process conflicts for a specific workspace",
 				ArgsUsage: "<workspace>",
+				Description: "Verifies whether each service port in the target workspace is free or already bound by an active process.",
 				Action: func(c *cli.Context) error {
 					return runCheck(c, getConfigDirs(c), getFirstTarget(c))
 				},
@@ -721,11 +731,12 @@ func main() {
 			{
 				Name:    "list",
 				Aliases: []string{"ls", "-l", "--list"},
-				Usage:   "List all available workspaces",
+				Usage:   "List all available workspace configurations",
+				Description: "Scans ~/.config/turn/projects and displays registered workspace keys with usage hints.",
 				Flags: []cli.Flag{
 					&cli.BoolFlag{
 						Name:  "raw",
-						Usage: "Print only workspace keys (one per line)",
+						Usage: "Print only workspace keys (one per line) for shell scripting or piping",
 					},
 				},
 				Action: func(c *cli.Context) error {
@@ -735,7 +746,9 @@ func main() {
 			{
 				Name:    "next-port",
 				Aliases: []string{"free-port", "allocate"},
-				Usage:   "Find and allocate clean, conflict-free ports from the safe range",
+				Usage:   "Find and allocate clean, conflict-free ports from the safe developer range (20000-29999)",
+				Description: "Scans the safe developer port band (20000-29999), excluding ports already declared in any workspace config,\n" +
+					"system/infrastructure blacklist ports, and active socket listeners. Perfect for configuring .env files.",
 				Flags: []cli.Flag{
 					&cli.IntFlag{
 						Name:    "count",
@@ -746,21 +759,21 @@ func main() {
 					&cli.BoolFlag{
 						Name:    "consecutive",
 						Aliases: []string{"c"},
-						Usage:   "Require ports to be consecutive (sequential)",
+						Usage:   "Require allocated ports to be contiguous/sequential (e.g. 20010, 20011)",
 					},
 					&cli.IntFlag{
 						Name:    "start",
 						Aliases: []string{"s"},
-						Usage:   "Port number to start searching from",
+						Usage:   "Port number to start searching from within the range",
 					},
 					&cli.StringFlag{
 						Name:    "range",
 						Aliases: []string{"r"},
-						Usage:   "Custom port range (default: 20000-29999 or from settings.yaml)",
+						Usage:   "Custom port range formatted as min-max (e.g. 21000-22000; default from settings.yaml)",
 					},
 					&cli.BoolFlag{
 						Name:  "json",
-						Usage: "Output allocated ports as a JSON array",
+						Usage: "Output allocated ports as a JSON array for automated scripting",
 					},
 				},
 				Action: func(c *cli.Context) error {
@@ -770,26 +783,29 @@ func main() {
 			{
 				Name:    "snippet",
 				Aliases: []string{"prompt"},
-				Usage:   "Generate Markdown AGENTS.md snippet for a workspace",
+				Usage:   "Generate Markdown project & port documentation snippet for AI coding agents",
+				ArgsUsage: "<workspace>",
+				Description: "Generates formatted Markdown detailing the workspace services, assigned ports, and runtime guidelines\n" +
+					"bounded by <!-- turn:start --> and <!-- turn:end --> tags. Can write directly to AGENTS.md or copy to clipboard.",
 				Flags: []cli.Flag{
 					&cli.BoolFlag{
 						Name:    "write",
 						Aliases: []string{"w"},
-						Usage:   "Write or update the snippet in AGENTS.md (or custom --file)",
+						Usage:   "Write or update the snippet in AGENTS.md (or custom --file) without overwriting surrounding prompts",
 					},
 					&cli.StringFlag{
 						Name:    "file",
 						Aliases: []string{"f"},
-						Usage:   "Custom file path to write to (default: AGENTS.md)",
+						Usage:   "Custom documentation file path to write to (default: AGENTS.md)",
 					},
 					&cli.BoolFlag{
 						Name:    "clipboard",
 						Aliases: []string{"c"},
-						Usage:   "Copy the generated snippet to macOS clipboard",
+						Usage:   "Copy the generated Markdown snippet to macOS clipboard via pbcopy",
 					},
 					&cli.BoolFlag{
 						Name:  "stdout",
-						Usage: "Force printing snippet to stdout even when writing to file or clipboard",
+						Usage: "Force printing snippet to stdout even when writing to file or copying to clipboard",
 					},
 				},
 				Action: func(c *cli.Context) error {
@@ -799,32 +815,34 @@ func main() {
 			{
 				Name:      "example",
 				Aliases:   []string{"examples"},
-				Usage:     "Show workspace configuration examples and templates",
+				Usage:     "Inspect, list, or copy starter workspace configuration templates",
 				ArgsUsage: "[name]",
+				Description: "Turn provides built-in starter templates (fullstack, microservices). View templates or copy\n" +
+					"them directly into ~/.config/turn/projects/<name>.yaml to create new workspaces rapidly.",
 				Flags: []cli.Flag{
 					&cli.BoolFlag{
 						Name:    "copy",
 						Aliases: []string{"c"},
-						Usage:   "Copy example template to ~/.config/turn",
+						Usage:   "Copy example template into ~/.config/turn/projects/<name>.yaml",
 					},
 					&cli.StringFlag{
 						Name:    "as",
 						Aliases: []string{"a"},
-						Usage:   "Target name for copied configuration file (used with --copy)",
+						Usage:   "Custom filename for the copied configuration file (used with --copy)",
 					},
 					&cli.BoolFlag{
 						Name:    "force",
 						Aliases: []string{"f"},
-						Usage:   "Overwrite existing configuration file when copying",
+						Usage:   "Overwrite existing configuration file in ~/.config/turn/projects when copying",
 					},
 					&cli.BoolFlag{
 						Name:  "all",
-						Usage: "Show all example configurations",
+						Usage: "Print all example configurations to stdout in sequence",
 					},
 					&cli.BoolFlag{
 						Name:    "list",
 						Aliases: []string{"l"},
-						Usage:   "List available example templates",
+						Usage:   "Display formatted table of available templates with descriptions and ports",
 					},
 				},
 				Action: func(c *cli.Context) error {
@@ -834,7 +852,8 @@ func main() {
 			{
 				Name:    "config",
 				Aliases: []string{"edit"},
-				Usage:   "Open user workspace configurations in IDE (~/.config/turn)",
+				Usage:   "Open user workspace configurations in editor or IDE (~/.config/turn)",
+				Description: "Launches ~/.config/turn using $EDITOR, agy-ide, code, or open.",
 				Action: func(c *cli.Context) error {
 					return runConfig()
 				},
@@ -842,22 +861,24 @@ func main() {
 			{
 				Name:    "update",
 				Aliases: []string{"upgrade"},
-				Usage:   "Update Turn to the latest version from GitHub",
+				Usage:   "Update Turn to the latest release from GitHub",
+				Description: "Checks GitHub for newer commits (git clone) or release assets (standalone binary) and performs\n" +
+					"safe atomic update.",
 				Flags: []cli.Flag{
 					&cli.BoolFlag{
 						Name:    "check",
 						Aliases: []string{"c"},
-						Usage:   "Check if an update is available without applying it",
+						Usage:   "Check if an update is available without applying changes",
 					},
 					&cli.BoolFlag{
 						Name:    "force",
 						Aliases: []string{"f"},
-						Usage:   "Force reinstall or recompile even if already up to date",
+						Usage:   "Force reinstall or recompile even if already on the latest version",
 					},
 					&cli.BoolFlag{
 						Name:    "background",
 						Aliases: []string{"b"},
-						Usage:   "Internal non-blocking background check",
+						Usage:   "Internal non-blocking background check invoked by shell hook",
 						Hidden:  true,
 					},
 				},
@@ -867,28 +888,32 @@ func main() {
 			},
 			{
 				Name:  "init",
-				Usage: "Emit shell integration script for ~/.zshrc or ~/.bashrc",
+				Usage: "Emit shell integration script for ~/.zshrc or ~/.bashrc (auto-completion & directory tracking)",
+				Description: "Prints shell functions enabling 'turn on' to change working directories, backward-compatible 'boot'\n" +
+					"aliases, and rich tab-completions for Zsh and Bash.",
 				Action: func(c *cli.Context) error {
 					return runInit()
 				},
 			},
 			{
 				Name:  "uninstall",
-				Usage: "Uninstall Turn, remove shell integrations, and clean state",
+				Usage: "Uninstall Turn, strip shell integrations from rc files, and remove binaries",
+				Description: "Scans ~/.zshrc, ~/.bashrc, ~/.profile for Turn hooks, cleans them safely, and removes\n" +
+					"cache state and executables. Workspace configs are preserved unless --purge is specified.",
 				Flags: []cli.Flag{
 					&cli.BoolFlag{
 						Name:    "purge",
 						Aliases: []string{"p"},
-						Usage:   "Purge personal configurations in ~/.config/turn",
+						Usage:   "Also purge personal configurations and settings in ~/.config/turn",
 					},
 					&cli.BoolFlag{
 						Name:    "yes",
 						Aliases: []string{"y"},
-						Usage:   "Skip confirmation prompt",
+						Usage:   "Skip interactive confirmation prompt",
 					},
 					&cli.BoolFlag{
 						Name:  "dry-run",
-						Usage: "Preview what would be removed without making changes",
+						Usage: "Preview all file deletions and shell modifications without making changes",
 					},
 				},
 				Action: func(c *cli.Context) error {
