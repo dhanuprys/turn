@@ -144,33 +144,70 @@ func Launch(ws *config.Workspace, newWindow bool, dryRun bool) error {
 		}
 	}
 
-	// 3. Print Banner to stderr
-	fmt.Fprintf(os.Stderr, "%s╔══════════════════════════════════════════════╗%s\n", ui.Cyan, ui.Reset)
-	fmt.Fprintf(os.Stderr, "%s║%s  %s⚡ Booting: %s%s\n", ui.Cyan, ui.Reset, ui.Green, ws.Name, ui.Reset)
+	// 3. Print Banner Card to stderr
+	card := ui.NewCard("⚡ Booting: " + ws.Name)
+	card.Width = 86
+	card.TitleColor = ui.Mint + ui.Bold
+	card.BorderColor = ui.Cyan
+
+	modeStr := "Frontmost Window"
 	if newWindow {
-		fmt.Fprintf(os.Stderr, "%s║%s  %sMode: Dedicated New Window%s\n", ui.Cyan, ui.Reset, ui.Dim, ui.Reset)
+		modeStr = "Dedicated New Window"
 	}
-	fmt.Fprintf(os.Stderr, "%s╚══════════════════════════════════════════════╝%s\n", ui.Cyan, ui.Reset)
+	card.AddLine(
+		fmt.Sprintf("%sWorkspace:%s %s%s%s%sMode:%s %s", ui.Slate, ui.Reset, ui.Amber+ui.Bold, ui.PadRight(ws.Key, 28), ui.Reset, ui.Slate, ui.Reset, modeStr),
+		fmt.Sprintf("%sDirectory:%s %s", ui.Slate, ui.Reset, ws.Directory),
+		"",
+		fmt.Sprintf("%sSERVICES TO LAUNCH:%s", ui.Bold, ui.Reset),
+	)
+
+	for i, tab := range validTabs {
+		treeSymbol := "├─"
+		if i == len(validTabs)-1 {
+			treeSymbol = "└─"
+		}
+		portStr := ""
+		for _, svc := range ws.Services {
+			if svc.Name == tab.Title && svc.Port > 0 {
+				portStr = fmt.Sprintf(" :%d", svc.Port)
+				break
+			}
+		}
+		card.AddLine(fmt.Sprintf("  %s %s%s%s%s  %s%s%s",
+			ui.Slate+treeSymbol+ui.Reset,
+			ui.White+ui.Bold, tab.Title, ui.Reset,
+			ui.Sky+portStr+ui.Reset,
+			ui.Dim, tab.Command, ui.Reset,
+		))
+	}
+	card.Render(os.Stderr)
 
 	if len(warnings) > 0 {
-		fmt.Fprintf(os.Stderr, "%s  ⚠ Warning: Detected active port conflicts:%s\n", ui.Yellow, ui.Reset)
+		fmt.Fprintln(os.Stderr)
+		warnCard := ui.NewCard("⚠ Port Conflict Warning")
+		warnCard.BorderColor = ui.Amber
+		warnCard.TitleColor = ui.Amber + ui.Bold
+		warnCard.Width = 86
+		warnCard.AddLine("Active processes detected on required ports:")
 		for _, w := range warnings {
-			fmt.Fprintf(os.Stderr, "    %s•%s %s%s%s\n", ui.Red, ui.Reset, ui.Dim, w, ui.Reset)
+			warnCard.AddLine(fmt.Sprintf("  %s•%s %s%s%s", ui.Rose, ui.Reset, ui.Slate, w, ui.Reset))
 		}
-		fmt.Fprintf(os.Stderr, "    %sRun 'turn off %s' if you wish to clear these ports.%s\n\n", ui.Dim, ws.Key, ui.Reset)
-	}
-
-	for _, tab := range validTabs {
-		fmt.Fprintf(os.Stderr, "%s  ► Launching:%s %s\n", ui.Yellow, ui.Reset, tab.Title)
+		warnCard.AddLine("", fmt.Sprintf("%sTip: Run 'turn off %s' if you wish to clear these ports.%s", ui.Amber, ws.Key, ui.Reset))
+		warnCard.Render(os.Stderr)
 	}
 
 	script := BuildAppleScript(validTabs, newWindow)
 
 	if dryRun {
-		fmt.Fprintf(os.Stderr, "\n%s[Dry Run] Generated AppleScript:%s\n", ui.Cyan, ui.Reset)
-		fmt.Fprintln(os.Stderr, script)
-		fmt.Fprintf(os.Stderr, "%s✔ [Dry Run] Completed for: %s%s\n", ui.Green, ws.Directory, ui.Reset)
-		fmt.Fprintf(os.Stderr, "%s════════════════════════════════════════════════%s\n", ui.Cyan, ui.Reset)
+		fmt.Fprintln(os.Stderr)
+		scriptCard := ui.NewCard("Dry Run: Generated AppleScript")
+		scriptCard.BorderColor = ui.Violet
+		scriptCard.Width = 86
+		for _, line := range strings.Split(script, "\n") {
+			scriptCard.AddLine(ui.Dim + line + ui.Reset)
+		}
+		scriptCard.Render(os.Stderr)
+		fmt.Fprintf(os.Stderr, "\n  %s✔ [Dry Run] Completed for: %s%s\n", ui.Mint+ui.Bold, ws.Directory, ui.Reset)
 		return nil
 	}
 
@@ -182,7 +219,7 @@ func Launch(ws *config.Workspace, newWindow bool, dryRun bool) error {
 		return fmt.Errorf("osascript execution failed: %w (stderr: %s)", err, errBuf.String())
 	}
 
-	fmt.Fprintf(os.Stderr, "%s  ✔ Redirected to:%s %s\n", ui.Green, ui.Reset, ws.Directory)
-	fmt.Fprintf(os.Stderr, "%s════════════════════════════════════════════════%s\n", ui.Cyan, ui.Reset)
+	fmt.Fprintf(os.Stderr, "\n  %s✔ Dispatched %d service(s) to macOS Terminal tabs%s\n", ui.Mint+ui.Bold, len(validTabs), ui.Reset)
+	fmt.Fprintf(os.Stderr, "  %s➜ Redirected to: %s%s\n\n", ui.Green, ws.Directory, ui.Reset)
 	return nil
 }

@@ -92,9 +92,11 @@ func CleanShellConfigFile(path string, dryRun bool) (bool, []string, error) {
 
 // Uninstall executes the uninstallation process according to the provided options.
 func Uninstall(opts Options) error {
-	fmt.Fprintf(os.Stderr, "%s╔══════════════════════════════════════════════╗%s\n", ui.Red, ui.Reset)
-	fmt.Fprintf(os.Stderr, "%s║%s  %s🗑️  Turn Uninstaller%s\n", ui.Red, ui.Reset, ui.Bold, ui.Reset)
-	fmt.Fprintf(os.Stderr, "%s╚══════════════════════════════════════════════╝%s\n", ui.Red, ui.Reset)
+	card := ui.NewCard("🗑️  Turn Uninstaller")
+	card.BorderColor = ui.Rose
+	card.TitleColor = ui.Rose + ui.Bold
+	card.Width = 72
+	card.Render(os.Stderr)
 
 	if opts.DryRun {
 		fmt.Fprintf(os.Stderr, "  %s[DRY RUN] Previewing uninstallation changes without modifying system...%s\n\n", ui.Yellow, ui.Reset)

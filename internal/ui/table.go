@@ -4,49 +4,40 @@ import (
 	"fmt"
 	"io"
 	"strings"
-	"unicode/utf8"
 
 	"activator/internal/config"
 	"activator/internal/port"
 )
 
-// padRight pads a string with spaces up to the target visual width.
-func padRight(s string, width int) string {
-	length := utf8.RuneCountInString(s)
-	if length >= width {
-		return s
-	}
-	return s + strings.Repeat(" ", width-length)
-}
-
 // PrintPortsTable formats and renders the global port allocation and conflict map.
 func PrintPortsTable(w io.Writer, ports []port.PortStatus, conflicts []port.Conflict, totalWorkspaces int) {
-	fmt.Fprintf(w, "%s╔══════════════════════════════════════════════════════════════════════════════════════════╗%s\n", Cyan, Reset)
-	fmt.Fprintf(w, "%s║%s  %s🌐 Global Port Allocation & Conflict Map%s\n", Cyan, Reset, Bold, Reset)
-	fmt.Fprintf(w, "%s╚══════════════════════════════════════════════════════════════════════════════════════════╝%s\n", Cyan, Reset)
-
-	fmt.Fprintf(w, "  %s%-7s  %-30s  %-16s  %-30s%s\n", Bold, "PORT", "STATUS", "WORKSPACE", "SERVICE", Reset)
-	fmt.Fprintf(w, "%s  ──────  ──────────────────────────────  ────────────────  ──────────────────────────────%s\n", Dim, Reset)
+	card := NewCard("🌐 Global Port Allocation & Conflict Map")
+	card.Width = 98
 
 	totalActive := 0
 	totalCollisions := len(conflicts)
+
+	header := fmt.Sprintf("%s  %-7s  %-30s  %-16s  %-30s%s",
+		Bold, "PORT", "STATUS", "WORKSPACE", "SERVICE", Reset)
+	divider := fmt.Sprintf("%s  ───────  ──────────────────────────────  ────────────────  ──────────────────────────────%s",
+		DarkSlate, Reset)
+
+	card.AddLine(header, divider)
 
 	for _, s := range ports {
 		hasConflict := len(s.Workspaces) > 1
 
 		// 1. Port Label
 		portStr := fmt.Sprintf(":%d", s.Port)
-		portPadded := padRight(portStr, 7)
 		var portCol string
 		if hasConflict {
-			portCol = fmt.Sprintf("%s%s%s", Red, portPadded, Reset)
+			portCol = fmt.Sprintf("%s%s%s", Red+Bold, portStr, Reset)
 		} else {
-			portCol = fmt.Sprintf("%s%s%s", Cyan, portPadded, Reset)
+			portCol = fmt.Sprintf("%s%s%s", Sky, portStr, Reset)
 		}
 
 		// 2. Status Column
 		var statusCol string
-		var statusVisLen int
 		if s.Listening {
 			totalActive++
 			procStr := ""
@@ -54,34 +45,19 @@ func PrintPortsTable(w io.Writer, ports []port.PortStatus, conflicts []port.Conf
 				procStr = fmt.Sprintf(" (%d %s)", s.PID, s.ProcessName)
 			}
 			if hasConflict {
-				// ⚠ CONFLICT ● LISTEN (pid proc)
-				visText := fmt.Sprintf("⚠ CONFLICT ● LISTEN%s", procStr)
-				statusVisLen = utf8.RuneCountInString(visText)
 				statusCol = fmt.Sprintf("%s⚠ CONFLICT%s %s● LISTEN%s%s%s%s",
-					Red, Reset, Green, Reset, Dim, procStr, Reset)
+					Rose+Bold, Reset, Green+Bold, Reset, Dim, procStr, Reset)
 			} else {
-				// ● LISTEN (pid proc)
-				visText := fmt.Sprintf("● LISTEN%s", procStr)
-				statusVisLen = utf8.RuneCountInString(visText)
 				statusCol = fmt.Sprintf("%s● LISTEN%s%s%s%s",
-					Green, Reset, Dim, procStr, Reset)
+					Green+Bold, Reset, Dim, procStr, Reset)
 			}
 		} else {
 			if hasConflict {
-				visText := fmt.Sprintf("⚠ CONFLICT (%d) ○ FREE", len(s.Workspaces))
-				statusVisLen = utf8.RuneCountInString(visText)
 				statusCol = fmt.Sprintf("%s⚠ CONFLICT (%d)%s %s○ FREE%s",
-					Red, len(s.Workspaces), Reset, Dim, Reset)
+					Rose+Bold, len(s.Workspaces), Reset, Dim, Reset)
 			} else {
-				visText := "○ FREE"
-				statusVisLen = utf8.RuneCountInString(visText)
 				statusCol = fmt.Sprintf("%s○ FREE%s", Dim, Reset)
 			}
-		}
-
-		paddingNeeded := 30 - statusVisLen
-		if paddingNeeded > 0 {
-			statusCol += strings.Repeat(" ", paddingNeeded)
 		}
 
 		// 3. Workspace & Service columns
@@ -94,17 +70,18 @@ func PrintPortsTable(w io.Writer, ports []port.PortStatus, conflicts []port.Conf
 			svc0 = s.Services[0]
 		}
 
-		ws0Padded := padRight(ws0, 16)
-		svc0Padded := padRight(svc0, 30)
-
-		wsColor := Yellow
+		wsColor := Amber
 		svcColor := Reset
 		if hasConflict {
-			svcColor = Red
+			svcColor = Rose
 		}
 
-		fmt.Fprintf(w, "  %s  %s  %s%s%s  %s%s%s\n",
-			portCol, statusCol, wsColor, ws0Padded, Reset, svcColor, svc0Padded, Reset)
+		line := fmt.Sprintf("  %s  %s  %s  %s",
+			PadRight(portCol, 7),
+			PadRight(statusCol, 30),
+			PadRight(wsColor+ws0+Reset, 16),
+			PadRight(svcColor+svc0+Reset, 30))
+		card.AddLine(line)
 
 		// Print subsequent conflicting workspaces/services on indented rows
 		if hasConflict {
@@ -122,86 +99,165 @@ func PrintPortsTable(w io.Writer, ports []port.PortStatus, conflicts []port.Conf
 					subSvc = s.Services[i]
 				}
 
-				emptyPort := strings.Repeat(" ", 7)
-				emptyStatus := strings.Repeat(" ", 30)
-				subWsPadded := padRight(subWs, 16)
-				subSvcPadded := padRight(subSvc, 30)
-
-				fmt.Fprintf(w, "  %s  %s  %s%s%s  %s%s%s\n",
-					emptyPort, emptyStatus, Red, subWsPadded, Reset, Red, subSvcPadded, Reset)
+				subLine := fmt.Sprintf("  %s  %s  %s  %s",
+					strings.Repeat(" ", 7),
+					strings.Repeat(" ", 30),
+					PadRight(Rose+subWs+Reset, 16),
+					PadRight(Rose+subSvc+Reset, 30))
+				card.AddLine(subLine)
 			}
 		}
 	}
 
-	fmt.Fprintf(w, "%s  ──────  ──────────────────────────────  ────────────────  ──────────────────────────────%s\n", Dim, Reset)
-	fmt.Fprintf(w, "  %sTotal Ports:%s %d across %d workspaces | %sActive:%s %d | %sConflicts:%s %d\n",
-		Dim, Reset, len(ports), totalWorkspaces, Dim, Reset, totalActive, Dim, Reset, totalCollisions)
+	// Bottom summary section
+	card.AddDivider()
+	metrics := fmt.Sprintf("  %sMETRICS:%s  %d Ports Configured %s│%s %s%d Active%s %s│%s %s%d Conflict(s)%s %s│%s %d Workspaces",
+		Bold, Reset, len(ports), Slate, Reset, Green, totalActive, Reset, Slate, Reset,
+		func() string {
+			if totalCollisions > 0 {
+				return Rose
+			}
+			return Dim
+		}(), totalCollisions, Reset, Slate, Reset, totalWorkspaces)
+	card.AddLine(metrics)
+
+	card.Render(w)
 
 	if totalCollisions > 0 {
-		fmt.Fprintf(w, "\n  %s⚠ Warning: %d port conflict(s) detected across your config files!%s\n", Red, totalCollisions, Reset)
-		fmt.Fprintf(w, "  %sAvoid running conflicting workspaces simultaneously, or assign distinct ports.%s\n", Dim, Reset)
+		fmt.Fprintf(w, "\n  %s⚠ Warning: %d port conflict(s) detected across your config files!%s\n", Rose+Bold, totalCollisions, Reset)
+		fmt.Fprintf(w, "  %sAvoid running conflicting workspaces simultaneously, or assign distinct ports via 'turn next-port'.%s\n", Slate, Reset)
 	}
-
-	fmt.Fprintf(w, "%s════════════════════════════════════════════════════════════════════════════════════════════%s\n", Cyan, Reset)
 }
 
 // PrintList prints all registered workspace keys and quick usage instructions.
 func PrintList(w io.Writer, workspaces []*config.Workspace) {
-	fmt.Fprintf(w, "%sAvailable Workspaces:%s\n", Cyan, Reset)
+	card := NewCard(fmt.Sprintf("📂 Available Workspaces: (%d Registered)", len(workspaces)))
+	card.Width = 98
+
+	header := fmt.Sprintf("%s  %-18s  %-26s  %-12s  %-30s%s",
+		Bold, "KEY", "WORKSPACE NAME", "SERVICES", "PORTS", Reset)
+	divider := fmt.Sprintf("%s  ──────────────────  ──────────────────────────  ────────────  ──────────────────────────────%s",
+		DarkSlate, Reset)
+
+	card.AddLine(header, divider)
+
 	for _, ws := range workspaces {
-		fmt.Fprintf(w, "  %s%s%s\n", Green, ws.Key, Reset)
+		var portList []string
+		for _, svc := range ws.Services {
+			if svc.Port > 0 {
+				portList = append(portList, fmt.Sprintf(":%d", svc.Port))
+			}
+		}
+
+		portStr := fmt.Sprintf("%s—%s", Dim, Reset)
+		if len(portList) > 0 {
+			if len(portList) <= 3 {
+				portStr = fmt.Sprintf("%s%s%s", Sky, strings.Join(portList, ", "), Reset)
+			} else {
+				portStr = fmt.Sprintf("%s%s..%s%s %s(%d)%s", Sky, portList[0], portList[len(portList)-1], Reset, Dim, len(portList), Reset)
+			}
+		}
+
+		svcStr := fmt.Sprintf("%d service", len(ws.Services))
+		if len(ws.Services) != 1 {
+			svcStr += "s"
+		}
+
+		line := fmt.Sprintf("  %s  %s  %s  %s",
+			PadRight(Green+Bold+ws.Key+Reset, 18),
+			PadRight(White+ws.Name+Reset, 26),
+			PadRight(Slate+svcStr+Reset, 12),
+			PadRight(portStr, 30))
+		card.AddLine(line)
 	}
+
+	card.Render(w)
+
 	fmt.Fprintln(w)
-	fmt.Fprintf(w, "%sCommands:%s\n", Dim, Reset)
+	fmt.Fprintf(w, "%sQUICK ACTIONS%s\n", Bold+Violet, Reset)
 	fmt.Fprintf(w, "  %sturn on <workspace>%s             Boot workspace services in Terminal tabs\n", Cyan, Reset)
 	fmt.Fprintf(w, "  %sturn on -w <workspace>%s          Boot workspace in a dedicated new Terminal window\n", Cyan, Reset)
+	fmt.Fprintf(w, "  %sturn check <workspace>%s          Audit port availability & active process conflicts\n", Cyan, Reset)
 	fmt.Fprintf(w, "  %sturn off <workspace>%s            Gracefully stop services on workspace ports\n", Cyan, Reset)
-	fmt.Fprintf(w, "  %sturn check <workspace>%s          Audit port availability for workspace\n", Cyan, Reset)
+	fmt.Fprintf(w, "  %sturn ports%s                       Display global port allocation & conflict map\n", Cyan, Reset)
+	fmt.Fprintf(w, "  %sturn next-port%s                   Allocate clean, conflict-free port (20000-29999)\n", Cyan, Reset)
 	fmt.Fprintf(w, "  %sturn snippet <workspace> -w%s     Inject architecture snippet into AGENTS.md for AI agents\n", Cyan, Reset)
-	fmt.Fprintf(w, "  %sturn ports%s                       Display global port map & detect cross-workspace conflicts\n", Cyan, Reset)
-	fmt.Fprintf(w, "  %sturn next-port%s                   Allocate clean, conflict-free port from safe range (20000-29999)\n", Cyan, Reset)
 	fmt.Fprintf(w, "  %sturn examples%s                    Inspect or copy starter workspace templates\n", Cyan, Reset)
 }
 
 // PrintCheck prints the port availability audit for a single workspace.
 func PrintCheck(w io.Writer, ws *config.Workspace, statuses []port.PortStatus) {
-	fmt.Fprintf(w, "%s╔══════════════════════════════════════════════╗%s\n", Cyan, Reset)
-	fmt.Fprintf(w, "%s║%s  %s🔍 Port Audit: %s%s\n", Cyan, Reset, Cyan, ws.Name, Reset)
-	fmt.Fprintf(w, "%s╚══════════════════════════════════════════════╝%s\n", Cyan, Reset)
+	card := NewCard("🔍 Port Audit: " + ws.Name)
+	card.Width = 86
+
+	metaLine := fmt.Sprintf("%sWorkspace:%s %s%s%s", Slate, Reset, Amber+Bold, ws.Key, Reset)
+	header := fmt.Sprintf("%s  %-8s  %-24s  %-20s  %-20s%s",
+		Bold, "PORT", "STATUS", "SERVICE", "PROCESS", Reset)
+	divider := fmt.Sprintf("%s  ────────  ────────────────────────  ────────────────────  ────────────────────%s",
+		DarkSlate, Reset)
+
+	card.AddLine(metaLine, "", header, divider)
 
 	conflicts := 0
 	for _, s := range statuses {
-		svcName := ""
+		svcName := "—"
 		if len(s.Services) > 0 {
 			svcName = s.Services[0]
 		}
+
+		portStr := fmt.Sprintf(":%d", s.Port)
+		var statusCol string
+		var procCol string
+
 		if s.Listening {
 			conflicts++
-			fmt.Fprintf(w, "  %s✖ Port %d IN USE%s by PID %d (%s) %s[%s]%s\n",
-				Red, s.Port, Reset, s.PID, s.ProcessName, Dim, svcName, Reset)
+			statusCol = fmt.Sprintf("%s✖ Port %d IN USE%s", Rose+Bold, s.Port, Reset)
+			procCol = fmt.Sprintf("%sPID %d (%s)%s", Red, s.PID, s.ProcessName, Reset)
 		} else {
-			fmt.Fprintf(w, "  %s✔ Port %d FREE%s %s[%s]%s\n",
-				Green, s.Port, Reset, Dim, svcName, Reset)
+			statusCol = fmt.Sprintf("%s✔ Port %d FREE%s", Mint+Bold, s.Port, Reset)
+			procCol = fmt.Sprintf("%s—%s", Dim, Reset)
 		}
+
+		row := fmt.Sprintf("  %s  %s  %s  %s",
+			PadRight(Sky+portStr+Reset, 8),
+			PadRight(statusCol, 24),
+			PadRight(White+svcName+Reset, 20),
+			PadRight(procCol, 20))
+		card.AddLine(row)
 	}
 
+	card.Render(w)
+
 	if conflicts > 0 {
-		fmt.Fprintf(w, "\n  %sTip: Run 'turn off %s' to stop conflicting services.%s\n",
-			Yellow, ws.Key, Reset)
+		fmt.Fprintf(w, "\n  %s⚠ Detected %d active port conflict(s)!%s\n", Rose+Bold, conflicts, Reset)
+		fmt.Fprintf(w, "  %s➜ Run 'turn off %s' to terminate conflicting services.%s\n", Slate, ws.Key, Reset)
+	} else {
+		fmt.Fprintf(w, "\n  %s✔ All %d configured port(s) are clean and ready to launch!%s\n", Mint+Bold, len(statuses), Reset)
+		fmt.Fprintf(w, "  %s➜ Run 'turn on %s' to boot this workspace.%s\n", Slate, ws.Key, Reset)
 	}
-	fmt.Fprintf(w, "%s════════════════════════════════════════════════%s\n", Cyan, Reset)
 }
 
 // PrintStop prints the result of stopping services in a workspace.
 func PrintStop(w io.Writer, ws *config.Workspace, stoppedCount int) {
-	fmt.Fprintf(w, "%s╔══════════════════════════════════════════════╗%s\n", Cyan, Reset)
-	fmt.Fprintf(w, "%s║%s  %s⏹ Stopping Services: %s%s\n", Cyan, Reset, Yellow, ws.Name, Reset)
-	fmt.Fprintf(w, "%s╚══════════════════════════════════════════════╝%s\n", Cyan, Reset)
+	card := NewCard("⏹ Stopping Services: " + ws.Name)
+	card.BorderColor = Amber
+	card.TitleColor = Amber
+	card.Width = 82
+
+	metaLine := fmt.Sprintf("%sWorkspace:%s %s%s%s", Slate, Reset, Amber+Bold, ws.Key, Reset)
+	card.AddLine(metaLine, "")
 
 	if stoppedCount > 0 {
-		fmt.Fprintf(w, "  %s✔ Stopped %d service process(es).%s\n", Green, stoppedCount, Reset)
+		card.AddLine(
+			fmt.Sprintf("%s✔ Stopped %d service process(es).%s", Green+Bold, stoppedCount, Reset),
+			fmt.Sprintf("%sAll configured ports are now freed and ready for restart.%s", Slate, Reset),
+		)
 	} else {
-		fmt.Fprintf(w, "  %s✔ No active services found listening on configured ports.%s\n", Dim, Reset)
+		card.AddLine(
+			fmt.Sprintf("%s○ No active services found listening on configured ports.%s", Dim, Reset),
+			fmt.Sprintf("%sAll declared ports were already clean.%s", Slate, Reset),
+		)
 	}
-	fmt.Fprintf(w, "%s════════════════════════════════════════════════%s\n", Cyan, Reset)
+
+	card.Render(w)
 }

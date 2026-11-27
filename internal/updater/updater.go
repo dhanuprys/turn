@@ -207,9 +207,9 @@ func BackgroundCheck(settings *config.Settings) error {
 
 // ApplyUpdate updates Turn from git upstream or downloads the latest binary.
 func ApplyUpdate(force bool) error {
-	fmt.Fprintf(os.Stderr, "%s╔══════════════════════════════════════════════╗%s\n", ui.Cyan, ui.Reset)
-	fmt.Fprintf(os.Stderr, "%s║%s  %s🔄 Updating Turn from GitHub...%s\n", ui.Cyan, ui.Reset, ui.Bold, ui.Reset)
-	fmt.Fprintf(os.Stderr, "%s╚══════════════════════════════════════════════╝%s\n", ui.Cyan, ui.Reset)
+	card := ui.NewCard("🔄 Updating Turn from GitHub")
+	card.Width = 72
+	card.Render(os.Stderr)
 
 	repoDir := ResolveRepoDir()
 

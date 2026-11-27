@@ -237,6 +237,26 @@ func runNextPort(c *cli.Context, configDirs []string) error {
 		return json.NewEncoder(os.Stdout).Encode(ports)
 	}
 
+	if ui.IsTerminal(os.Stdout) && !c.Bool("quiet") {
+		card := ui.NewCard("🎯 Safe Port Allocation")
+		card.Width = 76
+		card.BorderColor = ui.Mint
+		card.TitleColor = ui.Mint + ui.Bold
+
+		portSummary := fmt.Sprintf(":%d", ports[0])
+		if len(ports) > 1 {
+			portSummary = fmt.Sprintf(":%d – :%d (%d ports)", ports[0], ports[len(ports)-1], len(ports))
+		}
+		card.AddLine(
+			fmt.Sprintf("%sAllocated Port:%s   %s%s%s", ui.Slate, ui.Reset, ui.Mint+ui.Bold, portSummary, ui.Reset),
+			fmt.Sprintf("%sSafe Range:%s       %d – %d", ui.Slate, ui.Reset, minPort, maxPort),
+			fmt.Sprintf("%sSocket Probing:%s   %s✔ Verified clean across IPv4 & IPv6 loopback%s", ui.Slate, ui.Reset, ui.Green, ui.Reset),
+			fmt.Sprintf("%sConfigs Scanned:%s  %s✔ 0 collisions across %d registered workspace(s)%s", ui.Slate, ui.Reset, ui.Green, len(workspaces), ui.Reset),
+		)
+		card.Render(os.Stderr)
+		fmt.Fprintln(os.Stderr)
+	}
+
 	for _, p := range ports {
 		fmt.Println(p)
 	}
@@ -297,14 +317,36 @@ func runSnippet(c *cli.Context, configDirs []string, target string) error {
 		if err := ui.WriteOrUpdateSnippetFile(targetFile, snippet); err != nil {
 			return fmt.Errorf("failed to write snippet to %s: %w", targetFile, err)
 		}
-		fmt.Fprintf(os.Stderr, "%s✔ Successfully wrote snippet for %s to %s%s\n", ui.Green, ws.Key, targetFile, ui.Reset)
+
+		card := ui.NewCard("🤖 AI Agent Context Generator")
+		card.Width = 76
+		card.TitleColor = ui.Violet + ui.Bold
+		card.BorderColor = ui.Violet
+		card.AddLine(
+			fmt.Sprintf("%sWorkspace:%s   %s%s%s", ui.Slate, ui.Reset, ui.Amber+ui.Bold, ws.Name+" ("+ws.Key+")", ui.Reset),
+			fmt.Sprintf("%sTarget File:%s %s%s%s", ui.Slate, ui.Reset, ui.Green, targetFile, ui.Reset),
+			fmt.Sprintf("%sServices:%s    %d services documented", ui.Slate, ui.Reset, len(ws.Services)),
+			fmt.Sprintf("%sDirectives:%s  Port allocation guidelines & safe range (20000-29999)", ui.Slate, ui.Reset),
+		)
+		card.Render(os.Stderr)
+		fmt.Fprintf(os.Stderr, "\n  %s✔ Successfully synchronized AI context in %s!%s\n", ui.Mint+ui.Bold, targetFile, ui.Reset)
 	}
 
 	if copyClipboard {
 		if err := ui.CopyToClipboard(snippet); err != nil {
 			fmt.Fprintf(os.Stderr, "%s✖ Failed to copy to clipboard: %v%s\n", ui.Red, err, ui.Reset)
 		} else {
-			fmt.Fprintf(os.Stderr, "%s✔ Copied snippet for %s to clipboard%s\n", ui.Green, ws.Key, ui.Reset)
+			card := ui.NewCard("🤖 AI Agent Context Generator")
+			card.Width = 76
+			card.TitleColor = ui.Violet + ui.Bold
+			card.BorderColor = ui.Violet
+			card.AddLine(
+				fmt.Sprintf("%sWorkspace:%s   %s%s%s", ui.Slate, ui.Reset, ui.Amber+ui.Bold, ws.Name+" ("+ws.Key+")", ui.Reset),
+				fmt.Sprintf("%sDestination:%s %smacOS System Clipboard (pbcopy)%s", ui.Slate, ui.Reset, ui.Green, ui.Reset),
+				fmt.Sprintf("%sServices:%s    %d services documented", ui.Slate, ui.Reset, len(ws.Services)),
+			)
+			card.Render(os.Stderr)
+			fmt.Fprintf(os.Stderr, "\n  %s✔ Copied snippet for %s to clipboard! Ready to paste into agent chat.%s\n", ui.Mint+ui.Bold, ws.Key, ui.Reset)
 		}
 	}
 
@@ -631,6 +673,55 @@ fi
 }
 
 func main() {
+	cli.AppHelpTemplate = fmt.Sprintf(`%s╭─ ⚡ Turn — macOS Terminal Workspace Engine (v{{.Version}}) ───────────────────────╮
+│  {{.Usage}}                                                           │
+╰────────────────────────────────────────────────────────────────────────╯%s
+
+%sUSAGE%s
+  turn on <workspace> [flags]        Boot workspace in Terminal tabs
+  turn off <workspace>               Gracefully stop services
+  turn <command> [arguments...]
+
+%sCORE COMMANDS%s
+  %son, boot%s            Boot workspace services and redirect shell
+  %soff, stop%s           Gracefully terminate services on workspace ports
+  %scheck, -c%s           Audit port availability and detect conflicts
+  %slist, ls%s            List all registered workspace profiles
+  %sports, status%s       Display global port allocation & conflict matrix
+  %snext-port%s           Allocate clean, conflict-free port (20000-29999)
+  %ssnippet%s             Generate AI coding agent architecture snippet
+  %sexample%s             Inspect or copy workspace starter templates
+  %sconfig%s              Open ~/.config/turn in your editor
+  %supdate%s              Update Turn to the latest version
+  %sinit%s                Emit shell integration for ~/.zshrc or ~/.bashrc
+  %suninstall%s           Uninstall Turn and clean shell integration
+
+%sGLOBAL FLAGS%s
+  -w, --new-window        Launch tabs in a dedicated new Terminal window
+  --dry-run               Preview AppleScript commands without launching
+  --config-dir <dir>      Override workspace configuration directory
+  -v, --version           Print Turn version
+  -h, --help              Show help information
+
+%sDOCUMENTATION & SOURCE%s
+  https://github.com/dhanuprys/turn
+`, ui.Cyan, ui.Reset, ui.Bold+ui.Violet, ui.Reset, ui.Bold+ui.Violet, ui.Reset,
+		ui.Green+ui.Bold, ui.Reset,
+		ui.Amber+ui.Bold, ui.Reset,
+		ui.Sky+ui.Bold, ui.Reset,
+		ui.Mint+ui.Bold, ui.Reset,
+		ui.Cyan+ui.Bold, ui.Reset,
+		ui.Violet+ui.Bold, ui.Reset,
+		ui.Sky+ui.Bold, ui.Reset,
+		ui.Mint+ui.Bold, ui.Reset,
+		ui.Amber+ui.Bold, ui.Reset,
+		ui.Green+ui.Bold, ui.Reset,
+		ui.Cyan+ui.Bold, ui.Reset,
+		ui.Rose+ui.Bold, ui.Reset,
+		ui.Bold+ui.Violet, ui.Reset,
+		ui.Bold+ui.Violet, ui.Reset,
+	)
+
 	app := &cli.App{
 		Name:    "turn",
 		Version: "1.0.0",
