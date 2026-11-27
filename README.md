@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="https://raw.githubusercontent.com/dhanuprys/turn/main/assets/banner.webp" alt="Turn Banner" width="100%" />
+</p>
+
 # ⚡ Turn
 
 **Turn** is a high-performance macOS terminal workspace launcher, development stack orchestrator, and port conflict manager built with Go.
