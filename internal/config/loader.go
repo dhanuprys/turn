@@ -94,7 +94,8 @@ func FindConfigs(configDirs ...string) ([]*Workspace, error) {
 
 			ws, err := loadWorkspaceFile(path, key)
 			if err != nil {
-				return err
+				fmt.Fprintf(os.Stderr, "warning: failed to load workspace config %s: %v\n", path, err)
+				return nil
 			}
 
 			seenKeys[key] = true
@@ -114,7 +115,12 @@ func FindConfigs(configDirs ...string) ([]*Workspace, error) {
 }
 
 // FindWorkspace finds and loads a single workspace configuration by key across multiple config directories.
+// Validates against path traversal characters to ensure lookups cannot escape configured directories.
 func FindWorkspace(key string, configDirs ...string) (*Workspace, error) {
+	if strings.Contains(key, "..") || filepath.IsAbs(key) {
+		return nil, fmt.Errorf("invalid workspace key %q: path traversal characters prohibited", key)
+	}
+
 	cleanKey := filepath.ToSlash(key)
 	cleanKey = strings.TrimPrefix(cleanKey, "/")
 	cleanKey = strings.TrimSuffix(cleanKey, ".yaml")
@@ -123,19 +129,25 @@ func FindWorkspace(key string, configDirs ...string) (*Workspace, error) {
 
 	for _, rawDir := range configDirs {
 		dir := ExpandPath(rawDir)
-		if _, err := os.Stat(dir); err != nil {
+		dirClean := filepath.Clean(dir)
+		if _, err := os.Stat(dirClean); err != nil {
 			continue
 		}
 
 		candidates := []string{
-			filepath.Join(dir, cleanKey+".yaml"),
-			filepath.Join(dir, cleanKey+".yml"),
-			filepath.Join(dir, key),
+			filepath.Join(dirClean, cleanKey+".yaml"),
+			filepath.Join(dirClean, cleanKey+".yml"),
 		}
 
 		for _, cand := range candidates {
-			if info, err := os.Stat(cand); err == nil && !info.IsDir() {
-				return loadWorkspaceFile(cand, cleanKey)
+			candClean := filepath.Clean(cand)
+			rel, err := filepath.Rel(dirClean, candClean)
+			if err != nil || strings.HasPrefix(rel, "..") {
+				continue
+			}
+
+			if info, err := os.Stat(candClean); err == nil && !info.IsDir() {
+				return loadWorkspaceFile(candClean, cleanKey)
 			}
 		}
 	}

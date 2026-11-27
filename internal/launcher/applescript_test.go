@@ -8,6 +8,7 @@ import (
 func TestBuildShellCommand(t *testing.T) {
 	cmd := BuildShellCommand("Test Service", "/path/to/dir", "npm run dev", map[string]string{
 		"PORT": "3000",
+		"MALICIOUS;RM": "true", // invalid env key should be skipped
 	})
 
 	expectedPrefix := "cd '/path/to/dir' && printf '\\033]1;%s\\007' 'Test Service' && clear &&"
@@ -15,8 +16,12 @@ func TestBuildShellCommand(t *testing.T) {
 		t.Errorf("expected command to start with %q, got %q", expectedPrefix, cmd)
 	}
 
-	if !strings.Contains(cmd, `PORT="3000" npm run dev`) {
+	if !strings.Contains(cmd, `PORT='3000' npm run dev`) {
 		t.Errorf("expected env var and command, got %q", cmd)
+	}
+
+	if strings.Contains(cmd, "MALICIOUS") {
+		t.Errorf("expected invalid env key to be skipped, got %q", cmd)
 	}
 }
 

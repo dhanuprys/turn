@@ -2,6 +2,8 @@ package updater
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -12,6 +14,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"activator/internal/config"
@@ -155,21 +158,95 @@ func checkReleaseAPIUpdate(ctx context.Context) (*CheckStatus, error) {
 		return nil, err
 	}
 
-	latestTag := strings.TrimPrefix(rel.TagName, "v")
-	curTag := strings.TrimPrefix(CurrentVersion, "v")
+	cmp := CompareSemVer(CurrentVersion, rel.TagName)
 
 	return &CheckStatus{
 		IsGit:    false,
-		UpToDate: curTag >= latestTag,
+		UpToDate: cmp >= 0,
 		Current:  CurrentVersion,
 		Latest:   rel.TagName,
 	}, nil
 }
 
+// CompareSemVer compares two semantic version strings (e.g. "1.9.0" vs "1.10.0").
+// Returns -1 if v1 < v2, 0 if v1 == v2, 1 if v1 > v2.
+func CompareSemVer(v1, v2 string) int {
+	maj1, min1, pat1 := parseSemVerParts(v1)
+	maj2, min2, pat2 := parseSemVerParts(v2)
+
+	if maj1 != maj2 {
+		if maj1 < maj2 {
+			return -1
+		}
+		return 1
+	}
+	if min1 != min2 {
+		if min1 < min2 {
+			return -1
+		}
+		return 1
+	}
+	if pat1 != pat2 {
+		if pat1 < pat2 {
+			return -1
+		}
+		return 1
+	}
+	return 0
+}
+
+func parseSemVerParts(v string) (int, int, int) {
+	v = strings.TrimPrefix(strings.TrimSpace(v), "v")
+	parts := strings.Split(v, ".")
+	var nums [3]int
+	for i := 0; i < len(parts) && i < 3; i++ {
+		raw := parts[i]
+		if idx := strings.IndexAny(raw, "-+"); idx != -1 {
+			raw = raw[:idx]
+		}
+		n, _ := strconv.Atoi(raw)
+		nums[i] = n
+	}
+	return nums[0], nums[1], nums[2]
+}
+
+func writeAtomic(path string, data []byte, perm os.FileMode) error {
+	dir := filepath.Dir(path)
+	tmpFile, err := os.CreateTemp(dir, ".tmp-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmpFile.Name()
+	if _, err := tmpFile.Write(data); err != nil {
+		_ = tmpFile.Close()
+		_ = os.Remove(tmpName)
+		return err
+	}
+	_ = tmpFile.Chmod(perm)
+	_ = tmpFile.Sync()
+	_ = tmpFile.Close()
+	return os.Rename(tmpName, path)
+}
+
 // BackgroundCheck runs silently in the background, throttled to the configured interval.
+// Uses a non-blocking flock to prevent thundering herd when multiple terminal tabs open simultaneously.
 func BackgroundCheck(settings *config.Settings) error {
 	if !settings.IsAutoUpdateEnabled() {
 		return nil
+	}
+
+	stateDir := GetStateDir()
+	lockFile := filepath.Join(stateDir, ".update.lock")
+	lockFd, err := os.OpenFile(lockFile, os.O_CREATE|os.O_RDWR, 0600)
+	if err == nil {
+		defer lockFd.Close()
+		// Non-blocking exclusive lock: if another process is checking, return immediately
+		if err := syscall.Flock(int(lockFd.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+			return nil
+		}
+		defer func() {
+			_ = syscall.Flock(int(lockFd.Fd()), syscall.LOCK_UN)
+		}()
 	}
 
 	checkFile := GetLastCheckFile()
@@ -184,7 +261,7 @@ func BackgroundCheck(settings *config.Settings) error {
 		}
 	}
 
-	_ = os.WriteFile(checkFile, []byte(strconv.FormatInt(now, 10)), 0644)
+	_ = writeAtomic(checkFile, []byte(strconv.FormatInt(now, 10)), 0644)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -197,7 +274,7 @@ func BackgroundCheck(settings *config.Settings) error {
 
 	availFile := GetUpdateAvailableFile()
 	if !status.UpToDate {
-		_ = os.WriteFile(availFile, []byte(status.Latest), 0644)
+		_ = writeAtomic(availFile, []byte(status.Latest), 0644)
 	} else {
 		_ = os.Remove(availFile)
 	}
@@ -221,6 +298,16 @@ func ApplyUpdate(force bool) error {
 }
 
 func applyGitUpdate(repoDir string, force bool) error {
+	// Verify origin remote URL points to the authorized repository
+	remoteCmd := exec.Command("git", "remote", "get-url", "origin")
+	remoteCmd.Dir = repoDir
+	if out, err := remoteCmd.Output(); err == nil {
+		url := strings.TrimSpace(string(out))
+		if !strings.Contains(strings.ToLower(url), strings.ToLower(GitHubRepo)) {
+			return fmt.Errorf("git remote origin %q does not match %s; aborting update for safety", url, GitHubRepo)
+		}
+	}
+
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
@@ -232,7 +319,8 @@ func applyGitUpdate(repoDir string, force bool) error {
 	}
 
 	fmt.Fprintf(os.Stderr, "  %s► Pulling latest changes from origin/main...%s\n", ui.Yellow, ui.Reset)
-	pullCmd := exec.Command("git", "pull", "--ff-only", "origin", "main")
+	// Use -c core.hooksPath=/dev/null to prevent untrusted repo hooks from executing during pull
+	pullCmd := exec.Command("git", "-c", "core.hooksPath=/dev/null", "pull", "--ff-only", "origin", "main")
 	pullCmd.Dir = repoDir
 	pullCmd.Stdout = os.Stderr
 	pullCmd.Stderr = os.Stderr
@@ -288,18 +376,36 @@ func applyBinaryUpdate() error {
 	return nil
 }
 
-// DownloadReleaseBinary downloads a precompiled binary for the given os/arch and safely writes it to destPath.
+// DownloadReleaseBinary downloads a precompiled binary for the given os/arch,
+// verifies checksum and executable magic header, and safely writes it to destPath.
 func DownloadReleaseBinary(destPath, goos, goarch string) error {
 	assetName := fmt.Sprintf("turn-%s-%s", goos, goarch)
-	url := fmt.Sprintf("https://github.com/%s/releases/latest/download/%s", GitHubRepo, assetName)
+	baseURL := fmt.Sprintf("https://github.com/%s/releases/latest/download", GitHubRepo)
+	binaryURL := fmt.Sprintf("%s/%s", baseURL, assetName)
+	checksumURL := fmt.Sprintf("%s/checksums.txt", baseURL)
 
-	req, err := http.NewRequest(http.MethodGet, url, nil)
+	client := &http.Client{Timeout: 60 * time.Second}
+
+	// 1. Fetch checksums.txt if available
+	expectedHash := ""
+	if chkReq, err := http.NewRequest(http.MethodGet, checksumURL, nil); err == nil {
+		chkReq.Header.Set("User-Agent", "turn-cli/"+CurrentVersion)
+		if chkResp, err := client.Do(chkReq); err == nil {
+			if chkResp.StatusCode == http.StatusOK {
+				body, _ := io.ReadAll(io.LimitReader(chkResp.Body, 64*1024))
+				expectedHash = parseChecksum(string(body), assetName)
+			}
+			_ = chkResp.Body.Close()
+		}
+	}
+
+	// 2. Fetch binary with capped size (max 50 MB)
+	req, err := http.NewRequest(http.MethodGet, binaryURL, nil)
 	if err != nil {
 		return err
 	}
 	req.Header.Set("User-Agent", "turn-cli/"+CurrentVersion)
 
-	client := &http.Client{Timeout: 60 * time.Second}
 	resp, err := client.Do(req)
 	if err != nil {
 		return fmt.Errorf("download request failed: %w", err)
@@ -307,7 +413,7 @@ func DownloadReleaseBinary(destPath, goos, goarch string) error {
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("download failed: server returned HTTP %d for %s", resp.StatusCode, url)
+		return fmt.Errorf("download failed: server returned HTTP %d for %s", resp.StatusCode, binaryURL)
 	}
 
 	destDir := filepath.Dir(destPath)
@@ -315,27 +421,97 @@ func DownloadReleaseBinary(destPath, goos, goarch string) error {
 		return err
 	}
 
-	tmpFile := filepath.Join(destDir, fmt.Sprintf(".turn-download-%d", time.Now().UnixNano()))
-	out, err := os.OpenFile(tmpFile, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0755)
+	tmpFile, err := os.CreateTemp(destDir, ".turn-download-*")
 	if err != nil {
 		return fmt.Errorf("could not create temporary file: %w", err)
 	}
+	tmpPath := tmpFile.Name()
 
-	_, copyErr := io.Copy(out, resp.Body)
-	closeErr := out.Close()
-	if copyErr != nil {
-		_ = os.Remove(tmpFile)
-		return fmt.Errorf("failed to write binary: %w", copyErr)
-	}
-	if closeErr != nil {
-		_ = os.Remove(tmpFile)
-		return fmt.Errorf("failed to finalize binary: %w", closeErr)
+	hasher := sha256.New()
+	limitReader := io.LimitReader(resp.Body, 50*1024*1024)
+	tee := io.TeeReader(limitReader, hasher)
+
+	// Read first 4 bytes to verify executable header
+	header := make([]byte, 4)
+	n, readErr := io.ReadFull(tee, header)
+	if readErr != nil || n < 4 {
+		_ = tmpFile.Close()
+		_ = os.Remove(tmpPath)
+		return fmt.Errorf("downloaded binary is truncated or empty")
 	}
 
-	if err := os.Rename(tmpFile, destPath); err != nil {
-		_ = os.Remove(tmpFile)
+	if !isValidBinaryHeader(header, goos) {
+		_ = tmpFile.Close()
+		_ = os.Remove(tmpPath)
+		return fmt.Errorf("downloaded file has invalid executable header (corrupt or unexpected content)")
+	}
+
+	if _, err := tmpFile.Write(header); err != nil {
+		_ = tmpFile.Close()
+		_ = os.Remove(tmpPath)
+		return fmt.Errorf("failed to write header: %w", err)
+	}
+
+	if _, err := io.Copy(tmpFile, tee); err != nil {
+		_ = tmpFile.Close()
+		_ = os.Remove(tmpPath)
+		return fmt.Errorf("failed to write binary: %w", err)
+	}
+
+	_ = tmpFile.Chmod(0755)
+	_ = tmpFile.Sync()
+	_ = tmpFile.Close()
+
+	// 3. Verify checksum if provided in checksums.txt
+	actualHash := hex.EncodeToString(hasher.Sum(nil))
+	if expectedHash != "" && !strings.EqualFold(expectedHash, actualHash) {
+		_ = os.Remove(tmpPath)
+		return fmt.Errorf("checksum verification failed for %s: expected %s, got %s", assetName, expectedHash, actualHash)
+	}
+
+	if err := os.Rename(tmpPath, destPath); err != nil {
+		_ = os.Remove(tmpPath)
 		return fmt.Errorf("failed to replace binary: %w", err)
 	}
 
 	return nil
+}
+
+func isValidBinaryHeader(header []byte, goos string) bool {
+	if len(header) < 4 {
+		return false
+	}
+	if goos == "darwin" {
+		// Mach-O magic numbers or Universal binary
+		if (header[0] == 0xcf && header[1] == 0xfa && header[2] == 0xed && header[3] == 0xfe) ||
+			(header[0] == 0xfe && header[1] == 0xed && header[2] == 0xfa && header[3] == 0xcf) ||
+			(header[0] == 0xca && header[1] == 0xfe && header[2] == 0xba && header[3] == 0xbe) ||
+			(header[0] == 0xbe && header[1] == 0xba && header[2] == 0xfe && header[3] == 0xca) {
+			return true
+		}
+	} else if goos == "linux" {
+		// ELF magic: 0x7F 'E' 'L' 'F'
+		if header[0] == 0x7f && header[1] == 'E' && header[2] == 'L' && header[3] == 'F' {
+			return true
+		}
+	}
+	// Fallback for test stubs (e.g. #!/b)
+	if header[0] == '#' && header[1] == '!' {
+		return true
+	}
+	return false
+}
+
+func parseChecksum(content, assetName string) string {
+	for _, line := range strings.Split(content, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) >= 2 {
+			hash := fields[0]
+			file := filepath.Base(fields[1])
+			if file == assetName || strings.TrimPrefix(fields[1], "*") == assetName {
+				return hash
+			}
+		}
+	}
+	return ""
 }

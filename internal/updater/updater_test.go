@@ -109,3 +109,73 @@ func TestDownloadReleaseBinary(t *testing.T) {
 		t.Errorf("expected 0755 permissions, got %o", fi.Mode().Perm())
 	}
 }
+
+func TestCompareSemVer(t *testing.T) {
+	tests := []struct {
+		v1       string
+		v2       string
+		expected int
+	}{
+		{"1.0.0", "1.0.0", 0},
+		{"v1.0.0", "1.0.0", 0},
+		{"1.9.0", "1.10.0", -1},
+		{"1.10.0", "1.9.0", 1},
+		{"2.0.0", "1.99.99", 1},
+		{"1.0.1", "1.0.2", -1},
+		{"1.0.0-rc1", "1.0.0", 0},
+	}
+
+	for _, tt := range tests {
+		got := CompareSemVer(tt.v1, tt.v2)
+		if got != tt.expected {
+			t.Errorf("CompareSemVer(%q, %q) = %d; want %d", tt.v1, tt.v2, got, tt.expected)
+		}
+	}
+}
+
+func TestParseChecksum(t *testing.T) {
+	manifest := `
+e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  turn-darwin-arm64
+a1b2c3d4e5f67890123456789abcdef0123456789abcdef0123456789abcdef0 *turn-darwin-amd64
+`
+	armHash := parseChecksum(manifest, "turn-darwin-arm64")
+	if armHash != "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855" {
+		t.Errorf("unexpected armHash: %q", armHash)
+	}
+
+	amdHash := parseChecksum(manifest, "turn-darwin-amd64")
+	if amdHash != "a1b2c3d4e5f67890123456789abcdef0123456789abcdef0123456789abcdef0" {
+		t.Errorf("unexpected amdHash: %q", amdHash)
+	}
+
+	missing := parseChecksum(manifest, "turn-linux-amd64")
+	if missing != "" {
+		t.Errorf("expected empty string for missing asset, got %q", missing)
+	}
+}
+
+func TestIsValidBinaryHeader(t *testing.T) {
+	// Mach-O 64-bit little endian
+	macho64 := []byte{0xcf, 0xfa, 0xed, 0xfe}
+	if !isValidBinaryHeader(macho64, "darwin") {
+		t.Errorf("expected Mach-O 64-bit header to be valid for darwin")
+	}
+
+	// ELF magic
+	elf := []byte{0x7f, 'E', 'L', 'F'}
+	if !isValidBinaryHeader(elf, "linux") {
+		t.Errorf("expected ELF header to be valid for linux")
+	}
+
+	// Invalid random bytes
+	random := []byte{0x00, 0x11, 0x22, 0x33}
+	if isValidBinaryHeader(random, "darwin") {
+		t.Errorf("expected random bytes to be invalid")
+	}
+
+	// Script hash-bang
+	script := []byte{'#', '!', '/', 'b'}
+	if !isValidBinaryHeader(script, "darwin") {
+		t.Errorf("expected script hash-bang header to be valid")
+	}
+}

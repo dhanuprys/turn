@@ -31,8 +31,29 @@ if [ ! -f "$TURN_DIR/bin/turn" ]; then
 
         if [ -n "$BIN_ARCH" ]; then
             RELEASE_URL="https://github.com/dhanuprys/turn/releases/latest/download/turn-${BIN_ARCH}"
-            curl -fsSL "$RELEASE_URL" -o "$TURN_DIR/bin/turn" 2>/dev/null && chmod +x "$TURN_DIR/bin/turn"
-            ln -sf turn "$TURN_DIR/bin/activator" 2>/dev/null || true
+            CHECKSUM_URL="https://github.com/dhanuprys/turn/releases/latest/download/checksums.txt"
+            TMP_BIN="$TURN_DIR/bin/.turn-dl-$$"
+            TMP_CHK="$TURN_DIR/bin/.chk-dl-$$"
+
+            if curl -fsSL "$RELEASE_URL" -o "$TMP_BIN" 2>/dev/null; then
+                # Attempt checksum verification if checksums.txt is published
+                if curl -fsSL "$CHECKSUM_URL" -o "$TMP_CHK" 2>/dev/null; then
+                    EXPECTED_HASH=$(grep "turn-${BIN_ARCH}" "$TMP_CHK" | awk '{print $1}')
+                    if [ -n "$EXPECTED_HASH" ] && command -v shasum >/dev/null 2>&1; then
+                        ACTUAL_HASH=$(shasum -a 256 "$TMP_BIN" | awk '{print $1}')
+                        if [ "$EXPECTED_HASH" != "$ACTUAL_HASH" ]; then
+                            rm -f "$TMP_BIN" "$TMP_CHK"
+                            exit 1
+                        fi
+                    fi
+                    rm -f "$TMP_CHK"
+                fi
+                chmod +x "$TMP_BIN"
+                mv -f "$TMP_BIN" "$TURN_DIR/bin/turn"
+                ln -sf turn "$TURN_DIR/bin/activator" 2>/dev/null || true
+            else
+                rm -f "$TMP_BIN"
+            fi
         fi
     fi
 fi

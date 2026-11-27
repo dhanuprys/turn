@@ -281,6 +281,9 @@ func CopyExample(name, destDir, asName string, force bool, customDirs ...string)
 	if targetName == "" {
 		targetName = ex.Name
 	}
+	if strings.Contains(targetName, "..") || strings.Contains(targetName, "/") || strings.Contains(targetName, "\\") {
+		return "", fmt.Errorf("invalid example target name %q: path traversal characters prohibited", targetName)
+	}
 	targetName = strings.TrimSuffix(strings.TrimSuffix(targetName, ".yaml"), ".yml")
 	destFile := filepath.Join(destDir, targetName+".yaml")
 

@@ -115,6 +115,12 @@ func TestCopyExample(t *testing.T) {
 	if destCustom != expectedCustom {
 		t.Errorf("expected destCustom %q, got %q", expectedCustom, destCustom)
 	}
+
+	// 5. Path traversal protection on custom name
+	_, err = CopyExample("microservices", tempDest, "../evil", false)
+	if err == nil {
+		t.Errorf("expected error for path traversal in asName, got nil")
+	}
 }
 
 func TestDiskExampleOverride(t *testing.T) {

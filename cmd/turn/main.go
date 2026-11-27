@@ -125,7 +125,16 @@ func runOn(c *cli.Context, configDirs []string, target string) error {
 	newWindow := getFlagBool(c, "new-window", "w")
 	dryRun := getFlagBool(c, "dry-run")
 
-	return launcher.Launch(ws, newWindow, dryRun)
+	if err := launcher.Launch(ws, newWindow, dryRun); err != nil {
+		return err
+	}
+
+	// Output workspace target directory to stdout for shell wrapper redirection
+	if !dryRun && ws.Directory != "" {
+		fmt.Println(ws.Directory)
+	}
+
+	return nil
 }
 
 func runOff(c *cli.Context, configDirs []string, target string) error {
@@ -335,6 +344,10 @@ func runNextPort(c *cli.Context, configDirs []string) error {
 }
 
 func runSnippet(c *cli.Context, configDirs []string, target string) error {
+	if strings.HasPrefix(target, "-") {
+		target = ""
+	}
+
 	writeToFile := c.Bool("write") || c.String("file") != ""
 	targetFile := c.String("file")
 	copyClipboard := c.Bool("clipboard")
@@ -580,16 +593,21 @@ func runUpdate(c *cli.Context, configDirs []string) error {
 
 func runInit() error {
 	exeDir := ""
-	if exePath, err := os.Executable(); err == nil {
+	if turnHome := os.Getenv("TURN_HOME"); turnHome != "" {
+		exeDir = filepath.Join(config.ExpandPath(turnHome), "bin")
+	} else if exePath, err := os.Executable(); err == nil {
 		exeDir = filepath.Dir(exePath)
 	} else {
-		exeDir = config.ExpandPath("~/DevSpace/activator/bin")
+		home, _ := os.UserHomeDir()
+		exeDir = filepath.Join(home, ".turn", "bin")
 	}
+
+	safeExeDir := "'" + strings.ReplaceAll(exeDir, "'", `'\''`) + "'"
 
 	script := fmt.Sprintf(`# Turn — macOS Terminal Workspace Launcher & Port Manager
 # https://github.com/dhanuprys/turn
 
-export PATH="%s:$PATH"
+export PATH=%s:"$PATH"
 
 # Non-blocking background update notification & check
 if [ -f "$HOME/.config/turn/.update_available" ]; then
@@ -742,7 +760,7 @@ if [ -n "$BASH_VERSION" ]; then
     }
     complete -F _turn_bash_completion turn boot activator 2>/dev/null || true
 fi
-`, exeDir)
+`, safeExeDir)
 
 	fmt.Print(script)
 	return nil

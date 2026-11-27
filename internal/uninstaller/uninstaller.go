@@ -47,8 +47,16 @@ func CandidateShellFiles() []string {
 }
 
 // CleanShellConfigFile removes Turn-related configuration lines from the given file.
+// Preserves original file permissions, creates a .bak backup before modification,
+// and writes atomically.
 // Returns true if modifications were made (or would be made in dry-run mode).
 func CleanShellConfigFile(path string, dryRun bool) (bool, []string, error) {
+	fi, err := os.Stat(path)
+	if err != nil {
+		return false, nil, err
+	}
+	originalPerms := fi.Mode().Perm()
+
 	content, err := os.ReadFile(path)
 	if err != nil {
 		return false, nil, err
@@ -80,10 +88,42 @@ func CleanShellConfigFile(path string, dryRun bool) (bool, []string, error) {
 	}
 
 	if !dryRun {
-		// Clean up trailing multiple blank lines
+		// 1. Create a backup file (.bak) before modifying
+		backupPath := path + ".bak"
+		_ = os.WriteFile(backupPath, content, originalPerms)
+
+		// 2. Write atomically via temporary file in the same directory
+		dir := filepath.Dir(path)
+		tmpFile, err := os.CreateTemp(dir, ".turn-clean-*.tmp")
+		if err != nil {
+			return false, removed, fmt.Errorf("failed to create temp file: %w", err)
+		}
+		tmpPath := tmpFile.Name()
+
 		newContent := strings.Join(kept, "\n")
-		if err := os.WriteFile(path, []byte(newContent), 0644); err != nil {
-			return false, removed, fmt.Errorf("failed to write %s: %w", path, err)
+		if _, err := tmpFile.WriteString(newContent); err != nil {
+			_ = tmpFile.Close()
+			_ = os.Remove(tmpPath)
+			return false, removed, fmt.Errorf("failed to write temp file: %w", err)
+		}
+		if err := tmpFile.Chmod(originalPerms); err != nil {
+			_ = tmpFile.Close()
+			_ = os.Remove(tmpPath)
+			return false, removed, fmt.Errorf("failed to set permissions on temp file: %w", err)
+		}
+		if err := tmpFile.Sync(); err != nil {
+			_ = tmpFile.Close()
+			_ = os.Remove(tmpPath)
+			return false, removed, fmt.Errorf("failed to sync temp file: %w", err)
+		}
+		if err := tmpFile.Close(); err != nil {
+			_ = os.Remove(tmpPath)
+			return false, removed, fmt.Errorf("failed to close temp file: %w", err)
+		}
+
+		if err := os.Rename(tmpPath, path); err != nil {
+			_ = os.Remove(tmpPath)
+			return false, removed, fmt.Errorf("failed to atomically update %s: %w", path, err)
 		}
 	}
 

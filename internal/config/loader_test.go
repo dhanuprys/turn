@@ -108,6 +108,20 @@ services:
 	}
 }
 
+func TestFindWorkspaceTraversal(t *testing.T) {
+	tempDir := t.TempDir()
+
+	// Path traversal with .. should be rejected
+	if _, err := FindWorkspace("../evil", tempDir); err == nil {
+		t.Errorf("expected error for path traversal with '..', got nil")
+	}
+
+	// Absolute path should be rejected
+	if _, err := FindWorkspace("/etc/passwd", tempDir); err == nil {
+		t.Errorf("expected error for absolute path traversal, got nil")
+	}
+}
+
 func TestLoadWorkspace(t *testing.T) {
 	tempDir := t.TempDir()
 	content := `

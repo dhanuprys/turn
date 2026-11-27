@@ -28,6 +28,8 @@ jobs:
           GOOS=darwin GOARCH=arm64 go build -ldflags="-s -w" -o dist/turn-darwin-arm64 ./cmd/turn
           # Build Intel Mac binary (darwin/amd64)
           GOOS=darwin GOARCH=amd64 go build -ldflags="-s -w" -o dist/turn-darwin-amd64 ./cmd/turn
+          # Generate SHA-256 checksums
+          cd dist && shasum -a 256 turn-darwin-arm64 turn-darwin-amd64 > checksums.txt
 
       - name: Create Release
         uses: softprops/action-gh-release@v2
@@ -35,4 +37,5 @@ jobs:
           files: |
             dist/turn-darwin-arm64
             dist/turn-darwin-amd64
+            dist/checksums.txt
           generate_release_notes: true

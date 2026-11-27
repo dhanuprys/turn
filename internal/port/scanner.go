@@ -1,6 +1,7 @@
 package port
 
 import (
+	"context"
 	"fmt"
 	"net"
 	"os"
@@ -72,7 +73,9 @@ func GetParentInfo(pid int) (int, string) {
 	if pid <= 1 {
 		return 0, ""
 	}
-	cmd := exec.Command("ps", "-p", strconv.Itoa(pid), "-o", "ppid=,comm=")
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "ps", "-p", strconv.Itoa(pid), "-o", "ppid=,comm=")
 	out, err := cmd.Output()
 	if err != nil {
 		return 0, ""
@@ -141,11 +144,20 @@ func GetAncestors(pid int) []int {
 }
 
 // GetDescendants recursively finds all child and grandchild PIDs spawned by a parent PID.
+// Uses a visited map to guard against loops or PID reuse.
 func GetDescendants(pid int) []int {
-	if pid <= 1 {
+	return getDescendantsVisited(pid, make(map[int]bool))
+}
+
+func getDescendantsVisited(pid int, seen map[int]bool) []int {
+	if pid <= 1 || seen[pid] {
 		return nil
 	}
-	cmd := exec.Command("pgrep", "-P", strconv.Itoa(pid))
+	seen[pid] = true
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "pgrep", "-P", strconv.Itoa(pid))
 	out, err := cmd.Output()
 	if err != nil {
 		return nil
@@ -154,9 +166,9 @@ func GetDescendants(pid int) []int {
 	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
 	for _, line := range lines {
 		line = strings.TrimSpace(line)
-		if p, err := strconv.Atoi(line); err == nil && p > 1 {
+		if p, err := strconv.Atoi(line); err == nil && p > 1 && !seen[p] {
 			res = append(res, p)
-			res = append(res, GetDescendants(p)...)
+			res = append(res, getDescendantsVisited(p, seen)...)
 		}
 	}
 	return res
@@ -206,12 +218,31 @@ func GetProcessFamily(port int) []int {
 // FindProcessByCommandAndCwd finds processes whose base command matches commName and
 // whose current working directory matches targetDir. Useful to clean up watcher supervisors
 // (like air) when the port is not listening or after a compilation crash.
+// Guards against scanning root or broad system directories.
 func FindProcessByCommandAndCwd(commName string, targetDir string) []int {
 	if commName == "" || targetDir == "" {
 		return nil
 	}
 	cleanTarget := filepath.Clean(targetDir)
-	cmd := exec.Command("lsof", "-a", "-d", "cwd", "-c", commName, "-F", "pn")
+	if !filepath.IsAbs(cleanTarget) {
+		return nil
+	}
+
+	// Safety: prevent matching root, system dirs, or bare home directory
+	home, _ := os.UserHomeDir()
+	cleanHome := ""
+	if home != "" {
+		cleanHome = filepath.Clean(home)
+	}
+	if cleanTarget == "/" || cleanTarget == "/Users" || cleanTarget == "/home" ||
+		cleanTarget == "/tmp" || cleanTarget == "/var" || cleanTarget == "/private" ||
+		(cleanHome != "" && cleanTarget == cleanHome) {
+		return nil
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "lsof", "-a", "-d", "cwd", "-c", commName, "-F", "pn")
 	out, err := cmd.Output()
 	if err != nil {
 		return nil
@@ -235,7 +266,9 @@ func FindProcessByCommandAndCwd(commName string, targetDir string) []int {
 
 // GetPortPIDs returns all PIDs currently listening on a TCP port.
 func GetPortPIDs(port int) []int {
-	cmd := exec.Command("lsof", "-nP", fmt.Sprintf("-tiTCP:%d", port), "-sTCP:LISTEN")
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "lsof", "-nP", fmt.Sprintf("-tiTCP:%d", port), "-sTCP:LISTEN")
 	out, err := cmd.Output()
 	if err != nil {
 		return nil
@@ -264,7 +297,9 @@ func GetProcessName(pid int) string {
 	if pid <= 0 {
 		return ""
 	}
-	cmd := exec.Command("ps", "-p", strconv.Itoa(pid), "-o", "comm=")
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "ps", "-p", strconv.Itoa(pid), "-o", "comm=")
 	out, err := cmd.Output()
 	if err != nil {
 		return ""
@@ -335,14 +370,19 @@ func ScanAll(workspaces []*config.Workspace) ([]PortStatus, []Conflict) {
 
 	sort.Ints(ports)
 
-	// Probe ports concurrently
+	// Probe ports concurrently with bounded concurrency to prevent socket/FD exhaustion
 	statuses := make([]PortStatus, len(ports))
 	var wg sync.WaitGroup
+	sem := make(chan struct{}, 32)
 
 	for i, p := range ports {
 		wg.Add(1)
+		sem <- struct{}{}
 		go func(idx int, port int) {
-			defer wg.Done()
+			defer func() {
+				<-sem
+				wg.Done()
+			}()
 			info := portMap[port]
 			listening, pid, proc := CheckPort(port)
 			statuses[idx] = PortStatus{
@@ -383,7 +423,9 @@ func IsProcessAlive(pid int) bool {
 	}
 	// On Unix, kill(pid, 0) returns 0 even for zombie processes (state Z).
 	// Verify state via ps.
-	cmd := exec.Command("ps", "-p", strconv.Itoa(pid), "-o", "stat=")
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "ps", "-p", strconv.Itoa(pid), "-o", "stat=")
 	out, err := cmd.Output()
 	if err != nil {
 		return false
@@ -396,17 +438,23 @@ func IsProcessAlive(pid int) bool {
 // 1. Sends SIGTERM first to allow graceful cleanup.
 // 2. Polls up to 1.5s for processes to exit.
 // 3. Sends SIGKILL to any remaining stubborn processes.
+// Guards against terminating self, parent shell/terminal, init, or system processes.
 func KillProcessList(pids []int) int {
 	if len(pids) == 0 {
 		return 0
 	}
 
 	myPID := os.Getpid()
+	myPPID := os.Getppid()
 	var targets []int
 	seen := make(map[int]bool)
 
 	for _, pid := range pids {
-		if pid <= 1 || pid == myPID || seen[pid] {
+		if pid <= 1 || pid == myPID || pid == myPPID || seen[pid] {
+			continue
+		}
+		procName := GetProcessName(pid)
+		if IsShellOrSystem(procName) {
 			continue
 		}
 		seen[pid] = true

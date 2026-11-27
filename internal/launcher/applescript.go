@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -21,13 +22,17 @@ type TabCommand struct {
 	ShellCommand string
 }
 
+var validEnvKey = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]*$`)
+
 func quotePOSIX(s string) string {
-	return strings.ReplaceAll(s, "'", `'\''`)
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 func escapeAppleScript(s string) string {
 	s = strings.ReplaceAll(s, `\`, `\\`)
 	s = strings.ReplaceAll(s, `"`, `\"`)
+	s = strings.ReplaceAll(s, "\r", `\r`)
+	s = strings.ReplaceAll(s, "\n", `\n`)
 	return s
 }
 
@@ -41,7 +46,10 @@ func BuildShellCommand(title string, dir string, cmd string, env map[string]stri
 		}
 		sort.Strings(keys)
 		for _, k := range keys {
-			envParts = append(envParts, fmt.Sprintf("%s=%q", k, env[k]))
+			if !validEnvKey.MatchString(k) {
+				continue
+			}
+			envParts = append(envParts, fmt.Sprintf("%s=%s", k, quotePOSIX(env[k])))
 		}
 	}
 
@@ -50,7 +58,7 @@ func BuildShellCommand(title string, dir string, cmd string, env map[string]stri
 		fullCmd = strings.Join(envParts, " ") + " " + cmd
 	}
 
-	return fmt.Sprintf("cd '%s' && printf '\\033]1;%%s\\007' '%s' && clear && %s",
+	return fmt.Sprintf("cd %s && printf '\\033]1;%%s\\007' %s && clear && %s",
 		quotePOSIX(dir),
 		quotePOSIX(title),
 		fullCmd,
@@ -211,8 +219,9 @@ func Launch(ws *config.Workspace, newWindow bool, dryRun bool) error {
 		return nil
 	}
 
-	// 4. Execute AppleScript
-	cmd := exec.Command("osascript", "-e", script)
+	// 4. Execute AppleScript via stdin (avoids leaking commands in process table ps aux)
+	cmd := exec.Command("osascript")
+	cmd.Stdin = strings.NewReader(script)
 	var errBuf bytes.Buffer
 	cmd.Stderr = &errBuf
 	if err := cmd.Run(); err != nil {
