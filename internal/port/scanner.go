@@ -67,6 +67,172 @@ func CheckPort(port int) (listening bool, pid int, processName string) {
 	return listening, pid, processName
 }
 
+// GetParentInfo retrieves the parent PID and executable name of a given PID.
+func GetParentInfo(pid int) (int, string) {
+	if pid <= 1 {
+		return 0, ""
+	}
+	cmd := exec.Command("ps", "-p", strconv.Itoa(pid), "-o", "ppid=,comm=")
+	out, err := cmd.Output()
+	if err != nil {
+		return 0, ""
+	}
+	raw := strings.TrimSpace(string(out))
+	fields := strings.Fields(raw)
+	if len(fields) >= 2 {
+		ppid, err := strconv.Atoi(fields[0])
+		if err == nil {
+			return ppid, filepath.Base(fields[1])
+		}
+	} else if len(fields) == 1 {
+		ppid, err := strconv.Atoi(fields[0])
+		if err == nil {
+			return ppid, ""
+		}
+	}
+	return 0, ""
+}
+
+// IsShellOrSystem returns true if the command name corresponds to an interactive shell,
+// terminal emulator, toolchain runner, or system manager that should not be terminated when stopping a service.
+func IsShellOrSystem(comm string) bool {
+	base := filepath.Base(comm)
+	base = strings.TrimPrefix(base, "-")
+	baseLower := strings.ToLower(base)
+
+	if strings.HasSuffix(baseLower, ".test") || baseLower == "go" || baseLower == "turn" || baseLower == "activator" {
+		return true
+	}
+
+	switch baseLower {
+	case "zsh", "bash", "sh", "fish", "csh", "tcsh", "ksh",
+		"login", "sshd", "terminal", "iterm2", "tmux", "screen",
+		"alacritty", "kitty", "wezterm", "ghostty",
+		"launchd", "systemd", "init",
+		"opencode", "opencode-pty", "agy-ide", "code", "cursor",
+		"sudo", "su":
+		return true
+	}
+	return false
+}
+
+// GetAncestors traces upwards from a PID to find all non-shell supervisor/runner
+// processes (e.g. air, npm, node, uvicorn, python, cargo-watch) up to the shell.
+func GetAncestors(pid int) []int {
+	var ancestors []int
+	curr := pid
+	myPID := os.Getpid()
+	myPPID := os.Getppid()
+	seen := map[int]bool{pid: true, 0: true, 1: true, myPID: true, myPPID: true}
+
+	for curr > 1 {
+		ppid, comm := GetParentInfo(curr)
+		if ppid <= 1 || seen[ppid] || ppid == myPID || ppid == myPPID {
+			break
+		}
+		if IsShellOrSystem(comm) {
+			break
+		}
+		seen[ppid] = true
+		ancestors = append(ancestors, ppid)
+		curr = ppid
+	}
+	return ancestors
+}
+
+// GetDescendants recursively finds all child and grandchild PIDs spawned by a parent PID.
+func GetDescendants(pid int) []int {
+	if pid <= 1 {
+		return nil
+	}
+	cmd := exec.Command("pgrep", "-P", strconv.Itoa(pid))
+	out, err := cmd.Output()
+	if err != nil {
+		return nil
+	}
+	var res []int
+	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+	for _, line := range lines {
+		line = strings.TrimSpace(line)
+		if p, err := strconv.Atoi(line); err == nil && p > 1 {
+			res = append(res, p)
+			res = append(res, GetDescendants(p)...)
+		}
+	}
+	return res
+}
+
+// GetProcessFamily returns all PIDs associated with a listening port:
+// the direct listening PID(s), their supervisor/runner ancestors (such as air, npm, go),
+// and any child worker processes spawned by them.
+func GetProcessFamily(port int) []int {
+	directPIDs := GetPortPIDs(port)
+	if len(directPIDs) == 0 {
+		return nil
+	}
+
+	seen := make(map[int]bool)
+	var allPIDs []int
+
+	addPID := func(p int) {
+		if p > 1 && !seen[p] {
+			seen[p] = true
+			allPIDs = append(allPIDs, p)
+		}
+	}
+
+	for _, pid := range directPIDs {
+		addPID(pid)
+
+		// 1. Trace upwards for supervisor/runner ancestors (e.g. air, npm, go tool air)
+		ancestors := GetAncestors(pid)
+		for _, a := range ancestors {
+			addPID(a)
+			// Also collect any sibling/child workers spawned by the supervisor
+			for _, d := range GetDescendants(a) {
+				addPID(d)
+			}
+		}
+
+		// 2. Trace downwards for any child workers
+		for _, d := range GetDescendants(pid) {
+			addPID(d)
+		}
+	}
+
+	return allPIDs
+}
+
+// FindProcessByCommandAndCwd finds processes whose base command matches commName and
+// whose current working directory matches targetDir. Useful to clean up watcher supervisors
+// (like air) when the port is not listening or after a compilation crash.
+func FindProcessByCommandAndCwd(commName string, targetDir string) []int {
+	if commName == "" || targetDir == "" {
+		return nil
+	}
+	cleanTarget := filepath.Clean(targetDir)
+	cmd := exec.Command("lsof", "-a", "-d", "cwd", "-c", commName, "-F", "pn")
+	out, err := cmd.Output()
+	if err != nil {
+		return nil
+	}
+	var (
+		curPID int
+		pids   []int
+	)
+	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		if strings.HasPrefix(line, "p") {
+			curPID, _ = strconv.Atoi(line[1:])
+		} else if strings.HasPrefix(line, "n") && curPID > 1 {
+			dir := filepath.Clean(line[1:])
+			if dir == cleanTarget {
+				pids = append(pids, curPID)
+			}
+		}
+	}
+	return pids
+}
+
 // GetPortPIDs returns all PIDs currently listening on a TCP port.
 func GetPortPIDs(port int) []int {
 	cmd := exec.Command("lsof", "-nP", fmt.Sprintf("-tiTCP:%d", port), "-sTCP:LISTEN")
@@ -207,76 +373,147 @@ func ScanAll(workspaces []*config.Workspace) ([]PortStatus, []Conflict) {
 	return statuses, conflicts
 }
 
-// StopPort terminates the process(es) listening on the specified port.
-// Sends SIGTERM first, polls for up to 1.5s, then sends SIGKILL if still alive.
-func StopPort(port int) error {
-	pids := GetPortPIDs(port)
+// IsProcessAlive checks whether a process is actively running (and not a defunct zombie).
+func IsProcessAlive(pid int) bool {
+	if pid <= 1 {
+		return false
+	}
+	if err := syscall.Kill(pid, 0); err != nil {
+		return false
+	}
+	// On Unix, kill(pid, 0) returns 0 even for zombie processes (state Z).
+	// Verify state via ps.
+	cmd := exec.Command("ps", "-p", strconv.Itoa(pid), "-o", "stat=")
+	out, err := cmd.Output()
+	if err != nil {
+		return false
+	}
+	stat := strings.TrimSpace(string(out))
+	return stat != "" && !strings.HasPrefix(stat, "Z")
+}
+
+// KillProcessList terminates a list of PIDs cleanly:
+// 1. Sends SIGTERM first to allow graceful cleanup.
+// 2. Polls up to 1.5s for processes to exit.
+// 3. Sends SIGKILL to any remaining stubborn processes.
+func KillProcessList(pids []int) int {
 	if len(pids) == 0 {
-		return nil
+		return 0
 	}
 
 	myPID := os.Getpid()
+	var targets []int
+	seen := make(map[int]bool)
 
 	for _, pid := range pids {
-		if pid <= 1 || pid == myPID {
+		if pid <= 1 || pid == myPID || seen[pid] {
 			continue
 		}
+		seen[pid] = true
+		targets = append(targets, pid)
+	}
 
-		// 1. Send SIGTERM
+	if len(targets) == 0 {
+		return 0
+	}
+
+	// 1. Send SIGTERM first to allow graceful shutdown
+	for _, pid := range targets {
 		_ = syscall.Kill(pid, syscall.SIGTERM)
 	}
 
-	// Wait up to 1.5s for graceful termination
+	// 2. Wait up to 1.5s for processes to exit
 	deadline := time.Now().Add(1500 * time.Millisecond)
 	for time.Now().Before(deadline) {
 		time.Sleep(100 * time.Millisecond)
 		alive := false
-		for _, pid := range pids {
-			if pid <= 1 || pid == myPID {
-				continue
-			}
-			if err := syscall.Kill(pid, 0); err == nil {
+		for _, pid := range targets {
+			if IsProcessAlive(pid) {
 				alive = true
 				break
 			}
 		}
 		if !alive {
-			return nil
+			return len(targets)
 		}
 	}
 
-	// 2. Force kill remaining processes with SIGKILL
-	for _, pid := range pids {
-		if pid <= 1 || pid == myPID {
-			continue
-		}
-		if err := syscall.Kill(pid, 0); err == nil {
+	// 3. Send SIGKILL to any stubborn survivors
+	for _, pid := range targets {
+		if IsProcessAlive(pid) {
 			_ = syscall.Kill(pid, syscall.SIGKILL)
 		}
+	}
+
+	return len(targets)
+}
+
+// StopPort terminates the process(es) listening on the specified port along with
+// their entire runner/supervisor process tree (e.g. air, npm, node, uvicorn, python).
+func StopPort(port int) error {
+	pids := GetProcessFamily(port)
+	if len(pids) == 0 {
+		pids = GetPortPIDs(port)
+	}
+	if len(pids) == 0 {
+		return nil
+	}
+
+	KillProcessList(pids)
+
+	// Final safeguard: if port is still occupied, force kill direct listeners
+	remaining := GetPortPIDs(port)
+	if len(remaining) > 0 {
+		KillProcessList(remaining)
 	}
 
 	return nil
 }
 
-// StopWorkspace terminates all processes listening on any ports defined in the workspace.
+// StopWorkspace terminates all processes listening on any ports defined in the workspace,
+// as well as any supervisor processes (e.g. air) running in the service directories.
 func StopWorkspace(ws *config.Workspace) (int, error) {
-	stoppedCount := 0
+	stoppedPIDs := make(map[int]bool)
 	seenPorts := make(map[int]bool)
 
 	for _, svc := range ws.Services {
-		if svc.Port <= 0 || seenPorts[svc.Port] {
-			continue
-		}
-		seenPorts[svc.Port] = true
-
-		pids := GetPortPIDs(svc.Port)
-		if len(pids) > 0 {
-			if err := StopPort(svc.Port); err != nil {
-				return stoppedCount, err
+		// 1. Stop all processes belonging to the configured port
+		if svc.Port > 0 && !seenPorts[svc.Port] {
+			seenPorts[svc.Port] = true
+			family := GetProcessFamily(svc.Port)
+			if len(family) > 0 {
+				_ = StopPort(svc.Port)
+				for _, p := range family {
+					stoppedPIDs[p] = true
+				}
 			}
-			stoppedCount += len(pids)
+		}
+
+		// 2. Look for orphan supervisors (e.g. air) running in the service directory
+		// even if the port is not currently bound (e.g. Go compilation error or crashed child)
+		serviceDir := svc.Directory
+		if !filepath.IsAbs(serviceDir) && ws.Directory != "" {
+			serviceDir = filepath.Join(ws.Directory, serviceDir)
+		}
+
+		// Check common dev runners if command contains them
+		runners := []string{"air", "node", "bun", "python", "python3"}
+		for _, runner := range runners {
+			if strings.Contains(svc.Command, runner) {
+				orphans := FindProcessByCommandAndCwd(runner, serviceDir)
+				for _, opid := range orphans {
+					if !stoppedPIDs[opid] {
+						// Collect this orphan supervisor and its descendants
+						family := append([]int{opid}, GetDescendants(opid)...)
+						KillProcessList(family)
+						for _, p := range family {
+							stoppedPIDs[p] = true
+						}
+					}
+				}
+			}
 		}
 	}
 
-	return stoppedCount, nil
+	return len(stoppedPIDs), nil
 }
