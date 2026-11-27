@@ -312,6 +312,103 @@ func runSnippet(c *cli.Context, configDirs []string, target string) error {
 	return nil
 }
 
+func runExample(c *cli.Context) error {
+	var exampleDirs []string
+	if dir := c.String("config-dir"); dir != "" {
+		if filepath.Base(dir) == "examples" {
+			exampleDirs = append(exampleDirs, dir)
+		} else {
+			exampleDirs = append(exampleDirs, filepath.Join(dir, "examples"))
+		}
+	}
+
+	copyFlag := c.Bool("copy")
+	asName := c.String("as")
+	forceFlag := c.Bool("force")
+	allFlag := c.Bool("all")
+	listFlag := c.Bool("list")
+	target := c.Args().First()
+
+	// Parse arguments flexibly so flags can follow positional target (e.g. `turn example fullstack --copy`)
+	args := c.Args().Slice()
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch {
+		case arg == "-c" || arg == "--copy":
+			copyFlag = true
+		case arg == "-f" || arg == "--force":
+			forceFlag = true
+		case arg == "-l" || arg == "--list":
+			listFlag = true
+		case arg == "--all":
+			allFlag = true
+		case arg == "-a" || arg == "--as":
+			if i+1 < len(args) {
+				asName = args[i+1]
+				copyFlag = true
+				i++
+			}
+		case strings.HasPrefix(arg, "-a="):
+			asName = strings.TrimPrefix(arg, "-a=")
+			copyFlag = true
+		case strings.HasPrefix(arg, "--as="):
+			asName = strings.TrimPrefix(arg, "--as=")
+			copyFlag = true
+		case !strings.HasPrefix(arg, "-"):
+			if target == "" {
+				target = arg
+			}
+		}
+	}
+
+	if allFlag {
+		examples, err := config.GetExamples(exampleDirs...)
+		if err != nil {
+			return err
+		}
+		for i, ex := range examples {
+			if i > 0 {
+				fmt.Println("\n" + strings.Repeat("-", 60) + "\n")
+			}
+			fmt.Fprintf(os.Stderr, "%s# Example: %s (%s)%s\n", ui.Cyan, ex.Name, ex.Title, ui.Reset)
+			fmt.Print(ex.Content)
+		}
+		return nil
+	}
+
+	if target == "" || listFlag {
+		examples, err := config.GetExamples(exampleDirs...)
+		if err != nil {
+			return err
+		}
+		ui.PrintExamplesList(os.Stdout, examples)
+		return nil
+	}
+
+	// Specific example requested
+	if copyFlag {
+		destPath, err := config.CopyExample(target, "", asName, forceFlag, exampleDirs...)
+		if err != nil {
+			return err
+		}
+		name := asName
+		if name == "" {
+			name = target
+		}
+		fmt.Fprintf(os.Stderr, "  %s✔ Copied example template %q to %s%s\n", ui.Green, target, destPath, ui.Reset)
+		fmt.Fprintf(os.Stderr, "  %s► Run 'turn config' to customize or 'turn on %s' to launch.%s\n", ui.Cyan, name, ui.Reset)
+		return nil
+	}
+
+	ex, err := config.GetExample(target, exampleDirs...)
+	if err != nil {
+		return err
+	}
+
+	fmt.Print(ex.Content)
+	return nil
+}
+
 func runConfig() error {
 	editor := os.Getenv("EDITOR")
 	if editor == "" {
@@ -401,7 +498,7 @@ turn() {
             shift
             command turn off "$@"
             ;;
-        ports|-p|--ports|status|list|-l|--list|ls|check|-c|--check|next-port|free-port|allocate|config|init|update|upgrade|uninstall|snippet|prompt|help|-h|--help|-v|--version|version)
+        ports|-p|--ports|status|list|-l|--list|ls|check|-c|--check|next-port|free-port|allocate|snippet|prompt|example|examples|config|init|update|upgrade|uninstall|help|-h|--help|-v|--version|version)
             command turn "$@"
             ;;
         "")
@@ -465,6 +562,8 @@ if [ -n "$ZSH_VERSION" ]; then
             'next-port:Find and allocate clean, conflict-free ports'
             'snippet:Generate markdown AGENTS.md snippet for a workspace'
             'prompt:Generate markdown AGENTS.md snippet for a workspace'
+            'example:Show workspace configuration examples and templates'
+            'examples:Show workspace configuration examples and templates'
             'config:Open workspace configurations in IDE'
             'update:Update Turn from GitHub'
             'uninstall:Uninstall Turn and remove shell integrations'
@@ -501,17 +600,20 @@ if [ -n "$BASH_VERSION" ]; then
         local cur prev
         cur="${COMP_WORDS[COMP_CWORD]}"
         prev="${COMP_WORDS[COMP_CWORD-1]}"
-        local subcommands="on off ports status check list next-port snippet prompt config update uninstall init --help --new-window -w --dry-run"
+        local subcommands="on off ports status check list next-port snippet prompt example examples config update uninstall init --help --new-window -w --dry-run"
         if [ "$COMP_CWORD" -eq 1 ]; then
             local workspaces
             workspaces="$(turn list --raw 2>/dev/null)"
             COMPREPLY=($(compgen -W "${subcommands} ${workspaces}" -- "$cur"))
         elif [ "$COMP_CWORD" -eq 2 ]; then
             case "$prev" in
-                on|off|check)
+                on|off|check|snippet|prompt)
                     local workspaces
                     workspaces="$(turn list --raw 2>/dev/null)"
                     COMPREPLY=($(compgen -W "${workspaces}" -- "$cur"))
+                    ;;
+                example|examples)
+                    COMPREPLY=($(compgen -W "fullstack microservices" -- "$cur"))
                     ;;
             esac
         fi
@@ -691,6 +793,41 @@ func main() {
 				},
 			},
 			{
+				Name:      "example",
+				Aliases:   []string{"examples"},
+				Usage:     "Show workspace configuration examples and templates",
+				ArgsUsage: "[name]",
+				Flags: []cli.Flag{
+					&cli.BoolFlag{
+						Name:    "copy",
+						Aliases: []string{"c"},
+						Usage:   "Copy example template to ~/.config/turn",
+					},
+					&cli.StringFlag{
+						Name:    "as",
+						Aliases: []string{"a"},
+						Usage:   "Target name for copied configuration file (used with --copy)",
+					},
+					&cli.BoolFlag{
+						Name:    "force",
+						Aliases: []string{"f"},
+						Usage:   "Overwrite existing configuration file when copying",
+					},
+					&cli.BoolFlag{
+						Name:  "all",
+						Usage: "Show all example configurations",
+					},
+					&cli.BoolFlag{
+						Name:    "list",
+						Aliases: []string{"l"},
+						Usage:   "List available example templates",
+					},
+				},
+				Action: func(c *cli.Context) error {
+					return runExample(c)
+				},
+			},
+			{
 				Name:    "config",
 				Aliases: []string{"edit"},
 				Usage:   "Open user workspace configurations in IDE (~/.config/turn)",
@@ -785,6 +922,8 @@ func main() {
 					return runNextPort(c, dirs)
 				case "snippet", "prompt":
 					return runSnippet(c, dirs, c.Args().Get(1))
+				case "example", "examples":
+					return runExample(c)
 				case "config", "edit":
 					return runConfig()
 				case "update", "upgrade":

@@ -67,6 +67,7 @@ source ~/.zshrc
 | `turn ports` (or `turn status`) | Displays global port allocation map, active listeners, and detects collisions |
 | `turn check <workspace>` | Checks port availability and identifies conflicts for a specific workspace |
 | `turn list` | Lists all available workspaces |
+| `turn example` (or `examples`) | Shows available workspace templates; inspect with `turn example <name>` or copy with `--copy` |
 | `turn next-port` | Finds & prints the next clean, conflict-free port (safe range: `20000-29999`) |
 | `turn snippet <workspace>` | Generates Markdown documentation snippet for AI agents (`AGENTS.md`). Supports `-w`, `-c`, `-f` |
 | `turn config` | Opens your `~/.config/turn` directory in your configured editor (`$EDITOR`, `code`, etc.) |
@@ -81,7 +82,20 @@ Workspace configurations are declarative YAML files stored in `~/.config/turn/`.
 
 ### Creating Your First Workspace
 
-Run `turn config` or create a file directly in `~/.config/turn/`:
+You can copy a pre-built template with one command, or create a configuration manually:
+
+```bash
+# 1. View built-in templates
+turn examples
+
+# 2. Copy a template directly into your configuration folder
+turn example fullstack --copy --as my-app
+
+# 3. Edit your new configuration in your editor
+turn config
+```
+
+Or create a file directly in `~/.config/turn/my-app.yaml`:
 
 ```bash
 mkdir -p ~/.config/turn

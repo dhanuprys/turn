@@ -80,6 +80,7 @@ The primary command syntax is `turn on <workspace>`:
 | `turn next-port` | Finds and allocates clean, conflict-free ports from the safe range (`20000-29999`). Supports `-n`, `-c`, `-s`, `-r`, `--json`. |
 | `turn snippet <workspace>` | Generates Markdown documentation snippet for AI agents (`AGENTS.md`). Supports `-w`, `-c`, `-f`. |
 | `turn list` (`-l`) | Lists all registered workspaces. Pass `--raw` for one-per-line keys. |
+| `turn example` (or `examples`) | Shows available workspace templates; inspect with `turn example <name>` or copy with `--copy`. |
 | `turn config` | Opens `~/.config/turn` in the user's editor (`$EDITOR`, `agy-ide`, `code`, or `open`). |
 | `turn update` | Updates Turn to the latest version. Supports `--check` (`-c`) and `--force` (`-f`). |
 | `turn uninstall` | Uninstalls Turn, cleans shell profiles, and removes binaries. Supports `--purge`, `--yes`, `--dry-run`. |

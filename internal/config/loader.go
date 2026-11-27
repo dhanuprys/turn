@@ -76,6 +76,10 @@ func FindConfigs(configDirs ...string) ([]*Workspace, error) {
 			}
 
 			key := filepath.ToSlash(strings.TrimSuffix(relPath, ext))
+			// Skip example template files from standard workspace discovery
+			if strings.HasPrefix(key, "examples/") || key == "examples" {
+				return nil
+			}
 			if seenKeys[key] {
 				return nil
 			}
