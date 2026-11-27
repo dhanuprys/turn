@@ -240,6 +240,78 @@ func runNextPort(c *cli.Context, configDirs []string) error {
 	return nil
 }
 
+func runSnippet(c *cli.Context, configDirs []string, target string) error {
+	writeToFile := c.Bool("write") || c.String("file") != ""
+	targetFile := c.String("file")
+	copyClipboard := c.Bool("clipboard")
+	forceStdout := c.Bool("stdout")
+
+	// Parse arguments flexibly so flags can follow positional target (e.g. `turn snippet <ws> -w`)
+	args := c.Args().Slice()
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch {
+		case arg == "-w" || arg == "--write":
+			writeToFile = true
+		case arg == "-c" || arg == "--clipboard":
+			copyClipboard = true
+		case arg == "--stdout":
+			forceStdout = true
+		case arg == "-f" || arg == "--file":
+			if i+1 < len(args) {
+				targetFile = args[i+1]
+				writeToFile = true
+				i++
+			}
+		case strings.HasPrefix(arg, "-f="):
+			targetFile = strings.TrimPrefix(arg, "-f=")
+			writeToFile = true
+		case strings.HasPrefix(arg, "--file="):
+			targetFile = strings.TrimPrefix(arg, "--file=")
+			writeToFile = true
+		case !strings.HasPrefix(arg, "-"):
+			if target == "" {
+				target = arg
+			}
+		}
+	}
+
+	if target == "" {
+		return fmt.Errorf("no workspace specified. Usage: turn snippet <workspace>\nRun 'turn list' to see available workspaces")
+	}
+
+	ws, err := config.FindWorkspace(target, configDirs...)
+	if err != nil {
+		return err
+	}
+
+	snippet := ui.GenerateSnippet(ws)
+
+	if writeToFile {
+		if targetFile == "" {
+			targetFile = "AGENTS.md"
+		}
+		if err := ui.WriteOrUpdateSnippetFile(targetFile, snippet); err != nil {
+			return fmt.Errorf("failed to write snippet to %s: %w", targetFile, err)
+		}
+		fmt.Fprintf(os.Stderr, "%s✔ Successfully wrote snippet for %s to %s%s\n", ui.Green, ws.Key, targetFile, ui.Reset)
+	}
+
+	if copyClipboard {
+		if err := ui.CopyToClipboard(snippet); err != nil {
+			fmt.Fprintf(os.Stderr, "%s✖ Failed to copy to clipboard: %v%s\n", ui.Red, err, ui.Reset)
+		} else {
+			fmt.Fprintf(os.Stderr, "%s✔ Copied snippet for %s to clipboard%s\n", ui.Green, ws.Key, ui.Reset)
+		}
+	}
+
+	if (!writeToFile && !copyClipboard) || forceStdout {
+		fmt.Print(snippet)
+	}
+
+	return nil
+}
+
 func runConfig() error {
 	editor := os.Getenv("EDITOR")
 	if editor == "" {
@@ -329,7 +401,7 @@ turn() {
             shift
             command turn off "$@"
             ;;
-        ports|-p|--ports|status|list|-l|--list|ls|check|-c|--check|next-port|free-port|allocate|config|init|update|upgrade|uninstall|help|-h|--help|-v|--version|version)
+        ports|-p|--ports|status|list|-l|--list|ls|check|-c|--check|next-port|free-port|allocate|config|init|update|upgrade|uninstall|snippet|prompt|help|-h|--help|-v|--version|version)
             command turn "$@"
             ;;
         "")
@@ -391,6 +463,8 @@ if [ -n "$ZSH_VERSION" ]; then
             'check:Check port availability for a workspace'
             'list:List all available workspaces'
             'next-port:Find and allocate clean, conflict-free ports'
+            'snippet:Generate markdown AGENTS.md snippet for a workspace'
+            'prompt:Generate markdown AGENTS.md snippet for a workspace'
             'config:Open workspace configurations in IDE'
             'update:Update Turn from GitHub'
             'uninstall:Uninstall Turn and remove shell integrations'
@@ -427,7 +501,7 @@ if [ -n "$BASH_VERSION" ]; then
         local cur prev
         cur="${COMP_WORDS[COMP_CWORD]}"
         prev="${COMP_WORDS[COMP_CWORD-1]}"
-        local subcommands="on off ports status check list next-port config update uninstall init --help --new-window -w --dry-run"
+        local subcommands="on off ports status check list next-port snippet prompt config update uninstall init --help --new-window -w --dry-run"
         if [ "$COMP_CWORD" -eq 1 ]; then
             local workspaces
             workspaces="$(turn list --raw 2>/dev/null)"
@@ -588,6 +662,35 @@ func main() {
 				},
 			},
 			{
+				Name:    "snippet",
+				Aliases: []string{"prompt"},
+				Usage:   "Generate Markdown AGENTS.md snippet for a workspace",
+				Flags: []cli.Flag{
+					&cli.BoolFlag{
+						Name:    "write",
+						Aliases: []string{"w"},
+						Usage:   "Write or update the snippet in AGENTS.md (or custom --file)",
+					},
+					&cli.StringFlag{
+						Name:    "file",
+						Aliases: []string{"f"},
+						Usage:   "Custom file path to write to (default: AGENTS.md)",
+					},
+					&cli.BoolFlag{
+						Name:    "clipboard",
+						Aliases: []string{"c"},
+						Usage:   "Copy the generated snippet to macOS clipboard",
+					},
+					&cli.BoolFlag{
+						Name:  "stdout",
+						Usage: "Force printing snippet to stdout even when writing to file or clipboard",
+					},
+				},
+				Action: func(c *cli.Context) error {
+					return runSnippet(c, getConfigDirs(c), c.Args().First())
+				},
+			},
+			{
 				Name:    "config",
 				Aliases: []string{"edit"},
 				Usage:   "Open user workspace configurations in IDE (~/.config/turn)",
@@ -680,6 +783,8 @@ func main() {
 					return runList(c, dirs)
 				case "next-port", "free-port", "allocate":
 					return runNextPort(c, dirs)
+				case "snippet", "prompt":
+					return runSnippet(c, dirs, c.Args().Get(1))
 				case "config", "edit":
 					return runConfig()
 				case "update", "upgrade":

@@ -64,6 +64,7 @@ source ~/.zshrc
 | `turn check <workspace>` | Checks port availability and identifies conflicts for a specific workspace |
 | `turn list` | Lists all available workspaces |
 | `turn next-port` | Finds & prints the next clean, conflict-free port (safe range: `20000-29999`) |
+| `turn snippet <workspace>` | Generates Markdown documentation snippet for AI agents (`AGENTS.md`). Supports `-w`, `-c`, `-f` |
 | `turn config` | Opens your `~/.config/turn` directory in your configured editor (`$EDITOR`, `code`, etc.) |
 | `turn update` | Updates Turn to the latest version. Supports `--check` (`-c`) and `--force` (`-f`) |
 | `turn uninstall` | Uninstalls Turn, cleans shell profiles, and removes binaries. Supports `--purge`, `--yes`, `--dry-run` |
@@ -182,6 +183,33 @@ auto_update:
   enabled: true        # Enable background update checks (default: true)
   interval_hours: 24   # Check frequency in hours (default: 24)
 ```
+
+---
+
+## 🤖 AI Agent Integration (`turn snippet`)
+
+When collaborating with AI coding agents (OpenCode, Claude Code, Cursor, Copilot), the agent needs to know how your dev stack is structured, which ports are reserved, and how to allocate new ports without collisions.
+
+Turn provides an automated generator:
+
+```bash
+# Print snippet to stdout
+turn snippet my-app
+
+# Write or update directly into ./AGENTS.md
+turn snippet my-app -w
+
+# Copy directly to your macOS clipboard
+turn snippet my-app -c
+
+# Write to a custom file (e.g. CLAUDE.md)
+turn snippet my-app -f CLAUDE.md
+```
+
+### Key Features:
+- **Zero Hallucination**: Generates an exact table of services, working directories, startup commands, and ports directly from your Turn YAML configuration.
+- **Smart Replacement**: Uses semantic tags (`<!-- turn:start -->` ... `<!-- turn:end -->`) so running `turn snippet <workspace> -w` in the future cleanly replaces the block without overwriting your custom instructions.
+- **Agent Rules**: Embeds explicit instructions telling the AI never to change `.env` ports without checking `turn ports` and to use `turn next-port` when creating new services.
 
 ---
 

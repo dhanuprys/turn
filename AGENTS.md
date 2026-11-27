@@ -44,7 +44,9 @@ The repository is published at **https://github.com/dhanuprys/turn**.
 │   └── ui/                    # ANSI colored tables and console formatting
 │       ├── colors.go
 │       ├── table.go
-│       └── table_test.go
+│       ├── table_test.go
+│       ├── snippet.go         # AI agent Markdown snippet & AGENTS.md updater
+│       └── snippet_test.go
 ├── configs/
 │   └── examples/              # Public, committed templates for new users
 │       ├── fullstack.yaml
@@ -76,6 +78,7 @@ The primary command syntax is `turn on <workspace>`:
 | `turn ports` or `turn status` (`-p`) | Displays global port allocation map, active listeners, and detects cross-workspace collisions. |
 | `turn check <workspace>` (`-c`) | Checks port availability and identifies conflicts specifically for that workspace. |
 | `turn next-port` | Finds and allocates clean, conflict-free ports from the safe range (`20000-29999`). Supports `-n`, `-c`, `-s`, `-r`, `--json`. |
+| `turn snippet <workspace>` | Generates Markdown documentation snippet for AI agents (`AGENTS.md`). Supports `-w`, `-c`, `-f`. |
 | `turn list` (`-l`) | Lists all registered workspaces. Pass `--raw` for one-per-line keys. |
 | `turn config` | Opens `~/.config/turn` in the user's editor (`$EDITOR`, `agy-ide`, `code`, or `open`). |
 | `turn update` | Updates Turn to the latest version. Supports `--check` (`-c`) and `--force` (`-f`). |
@@ -253,6 +256,25 @@ Turn provides an automated uninstallation subsystem:
    - With `--purge` (`-p`): Deletes `~/.config/turn` entirely.
 5. **Binary & Installation Removal**: Deletes `~/.turn` (if standard directory), the executable (`bin/turn`), and companion symlink (`bin/activator`).
 6. **Dry Run**: Pass `--dry-run` to preview all shell line removals and file deletions without touching anything.
+
+---
+
+## AI Agent Context Generation (`turn snippet`)
+
+Turn provides an automated documentation generator (`internal/ui/snippet.go`) to inform AI coding agents (OpenCode, Claude Code, Cursor, Copilot) of the project's services and port allocations:
+
+1. **Commands**:
+   - `turn snippet <workspace>`: Prints the markdown block to stdout.
+   - `turn snippet <workspace> -w`: Appends or safely updates `./AGENTS.md`.
+   - `turn snippet <workspace> -f <path>`: Writes or updates a custom documentation file (e.g. `CLAUDE.md`).
+   - `turn snippet <workspace> -c`: Copies the snippet directly to the macOS clipboard via `pbcopy`.
+2. **Deterministic Update Semantics**:
+   - Wraps the generated block between `<!-- turn:start -->` and `<!-- turn:end -->`.
+   - Re-running `turn snippet <workspace> -w` automatically replaces the existing Turn block in the target file without overwriting surrounding user instructions or prompts.
+3. **Agent Directives Embedded**:
+   - Pre-flight port verification instructions.
+   - Prohibition against arbitrary port assignments.
+   - Usage instructions for `turn next-port` to allocate clean ports from `20000-29999`.
 
 ---
 
