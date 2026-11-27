@@ -24,13 +24,17 @@ The repository is published at **https://github.com/dhanuprys/turn**.
 │   ├── config/                # YAML configuration loader & validation
 │   │   ├── types.go           # Workspace and Service models
 │   │   ├── loader.go          # Multi-directory discovery and path expansion
-│   │   └── loader_test.go
+│   │   ├── loader_test.go
+│   │   ├── settings.go        # Global settings loader & port range parser
+│   │   └── settings_test.go
 │   ├── launcher/              # AppleScript batch runner for macOS Terminal.app
 │   │   ├── applescript.go     # Single-batch osascript generator & executor
 │   │   └── applescript_test.go
 │   ├── port/                  # Network port scanner & conflict detection
 │   │   ├── scanner.go         # Concurrent goroutine TCP prober & PID resolver
-│   │   └── scanner_test.go
+│   │   ├── scanner_test.go
+│   │   ├── allocator.go       # Safe port allocator & consecutive range finder
+│   │   └── allocator_test.go
 │   └── ui/                    # ANSI colored tables and console formatting
 │       ├── colors.go
 │       ├── table.go
@@ -65,6 +69,7 @@ The primary command syntax is `turn on <workspace>`:
 | `turn off <workspace>` | Gracefully stops all active services listening on that workspace's ports (`SIGTERM` $\rightarrow$ `SIGKILL`). |
 | `turn ports` or `turn status` (`-p`) | Displays global port allocation map, active listeners, and detects cross-workspace collisions. |
 | `turn check <workspace>` (`-c`) | Checks port availability and identifies conflicts specifically for that workspace. |
+| `turn next-port` | Finds and allocates clean, conflict-free ports from the safe range (`20000-29999`). Supports `-n`, `-c`, `-s`, `-r`, `--json`. |
 | `turn list` (`-l`) | Lists all registered workspaces. Pass `--raw` for one-per-line keys. |
 | `turn config` | Opens `~/.config/turn` in the user's editor (`$EDITOR`, `agy-ide`, `code`, or `open`). |
 | `turn update` | `git pull --ff-only` from GitHub then recompiles `bin/turn`. |

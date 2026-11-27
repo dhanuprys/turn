@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -185,6 +186,56 @@ func runList(c *cli.Context, configDirs []string) error {
 	return nil
 }
 
+func runNextPort(c *cli.Context, configDirs []string) error {
+	settings, err := config.LoadSettings(configDirs...)
+	if err != nil {
+		return err
+	}
+
+	workspaces, _ := config.FindConfigs(configDirs...)
+
+	minPort, maxPort, err := settings.GetPortRange()
+	if err != nil {
+		return err
+	}
+
+	if customRange := c.String("range"); customRange != "" {
+		minPort, maxPort, err = config.ParsePortRange(customRange)
+		if err != nil {
+			return err
+		}
+	}
+
+	count := c.Int("count")
+	if count <= 0 {
+		count = 1
+	}
+
+	opts := port.AllocatorOptions{
+		Count:       count,
+		Consecutive: c.Bool("consecutive"),
+		StartPort:   c.Int("start"),
+		MinPort:     minPort,
+		MaxPort:     maxPort,
+		Blacklist:   settings.GetReservedPorts(),
+		Workspaces:  workspaces,
+	}
+
+	ports, err := port.FindNextPorts(opts)
+	if err != nil {
+		return err
+	}
+
+	if c.Bool("json") {
+		return json.NewEncoder(os.Stdout).Encode(ports)
+	}
+
+	for _, p := range ports {
+		fmt.Println(p)
+	}
+	return nil
+}
+
 func runConfig() error {
 	editor := os.Getenv("EDITOR")
 	if editor == "" {
@@ -287,7 +338,7 @@ turn() {
             shift
             command turn off "$@"
             ;;
-        ports|-p|--ports|status|list|-l|--list|ls|check|-c|--check|config|init|update|help|-h|--help|-v|--version|version)
+        ports|-p|--ports|status|list|-l|--list|ls|check|-c|--check|next-port|free-port|allocate|config|init|update|help|-h|--help|-v|--version|version)
             command turn "$@"
             ;;
         "")
@@ -348,6 +399,7 @@ if [ -n "$ZSH_VERSION" ]; then
             'status:Show global port allocation & conflict map'
             'check:Check port availability for a workspace'
             'list:List all available workspaces'
+            'next-port:Find and allocate clean, conflict-free ports'
             'config:Open workspace configurations in IDE'
             'update:Update Turn from GitHub'
             '-w:Open in dedicated new Terminal window'
@@ -383,7 +435,7 @@ if [ -n "$BASH_VERSION" ]; then
         local cur prev
         cur="${COMP_WORDS[COMP_CWORD]}"
         prev="${COMP_WORDS[COMP_CWORD-1]}"
-        local subcommands="on off ports status check list config update init --help --new-window -w --dry-run"
+        local subcommands="on off ports status check list next-port config update init --help --new-window -w --dry-run"
         if [ "$COMP_CWORD" -eq 1 ]; then
             local workspaces
             workspaces="$(turn list --raw 2>/dev/null)"
@@ -509,6 +561,41 @@ func main() {
 				},
 			},
 			{
+				Name:    "next-port",
+				Aliases: []string{"free-port", "allocate"},
+				Usage:   "Find and allocate clean, conflict-free ports from the safe range",
+				Flags: []cli.Flag{
+					&cli.IntFlag{
+						Name:    "count",
+						Aliases: []string{"n"},
+						Value:   1,
+						Usage:   "Number of free ports to allocate",
+					},
+					&cli.BoolFlag{
+						Name:    "consecutive",
+						Aliases: []string{"c"},
+						Usage:   "Require ports to be consecutive (sequential)",
+					},
+					&cli.IntFlag{
+						Name:    "start",
+						Aliases: []string{"s"},
+						Usage:   "Port number to start searching from",
+					},
+					&cli.StringFlag{
+						Name:    "range",
+						Aliases: []string{"r"},
+						Usage:   "Custom port range (default: 20000-29999 or from settings.yaml)",
+					},
+					&cli.BoolFlag{
+						Name:  "json",
+						Usage: "Output allocated ports as a JSON array",
+					},
+				},
+				Action: func(c *cli.Context) error {
+					return runNextPort(c, getConfigDirs(c))
+				},
+			},
+			{
 				Name:    "config",
 				Aliases: []string{"edit"},
 				Usage:   "Open user workspace configurations in IDE (~/.config/turn)",
@@ -554,6 +641,8 @@ func main() {
 					return runPorts(c, dirs)
 				case "list", "ls":
 					return runList(c, dirs)
+				case "next-port", "free-port", "allocate":
+					return runNextPort(c, dirs)
 				case "config", "edit":
 					return runConfig()
 				case "update", "upgrade":

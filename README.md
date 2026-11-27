@@ -63,6 +63,7 @@ source ~/.zshrc
 | `turn ports` (or `turn status`) | Displays global port allocation map, active listeners, and detects collisions |
 | `turn check <workspace>` | Checks port availability and identifies conflicts for a specific workspace |
 | `turn list` | Lists all available workspaces |
+| `turn next-port` | Finds & prints the next clean, conflict-free port (safe range: `20000-29999`) |
 | `turn config` | Opens your `~/.config/turn` directory in your configured editor (`$EDITOR`, `code`, etc.) |
 | `turn update` | Pulls the latest version from GitHub and recompiles/updates automatically |
 
@@ -123,6 +124,58 @@ You can organize workspaces into subdirectories:
 └── work/
     ├── api.yaml           # -> turn on work/api
     └── all.yaml           # -> turn on work/all
+```
+
+---
+
+## 🧭 Safe Port Allocation (`turn next-port`)
+
+Turn includes a smart port allocator designed to eliminate manual port hunting and address-in-use collisions when setting up `.env` files for new services.
+
+### Why the `20000 – 29999` Band?
+- **Avoids system collisions**: Well clear of macOS AirPlay (`:5000`), Control Center (`:7000`), and shared dev databases (`:3306`, `:5432`, `:6379`, `:8123`, `:9000`).
+- **Avoids OS ephemeral ports**: Comfortably below the dynamic outbound port ranges on macOS (`49152+`) and Linux (`32768+`), preventing intermittent socket conflicts.
+- **Unprivileged**: Requires no `sudo` / root permissions.
+- **Easy to remember**: Clean, predictable 5-digit port numbers.
+
+### CLI Usage & Piping
+
+```bash
+# 1. Get the next clean, unallocated port
+$ turn next-port
+20242
+
+# 2. Pipe directly into your project's .env
+$ echo "API_PORT=$(turn next-port)" >> .env
+
+# 3. Allocate multiple free ports
+$ turn next-port -n 3
+20242
+20243
+20244
+
+# 4. Require consecutive ports (ideal for frontend + backend stacks)
+$ turn next-port -c -n 2
+20250
+20251
+
+# 5. Search starting from a specific port or within a custom range
+$ turn next-port -s 20300
+$ turn next-port -r 21000-25000
+```
+
+### Customizing Defaults (`~/.config/turn/settings.yaml`)
+
+You can customize the allocation range and reserved blacklist by creating a `settings.yaml` in `~/.config/turn/`:
+
+```yaml
+# ~/.config/turn/settings.yaml
+port_allocation:
+  range: "20000-29999"
+  reserved:
+    - 27017    # MongoDB
+    - 5000     # macOS AirPlay
+    - 7000     # macOS Control Center
 ```
 
 ---
