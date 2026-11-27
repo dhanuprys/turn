@@ -268,7 +268,7 @@ func CopyExample(name, destDir, asName string, force bool, customDirs ...string)
 	}
 
 	if destDir == "" {
-		destDir = ExpandPath("~/.config/turn")
+		destDir = ExpandPath("~/.config/turn/projects")
 	} else {
 		destDir = ExpandPath(destDir)
 	}

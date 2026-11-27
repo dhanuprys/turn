@@ -60,7 +60,7 @@ The repository is published at **https://github.com/dhanuprys/turn**.
 ```
 
 > **Important**: Personal workspace configs are **never committed**. They live in
-> `~/.config/turn/` (outside the repo) and are additionally git-ignored inside
+> `~/.config/turn/projects/` (outside the repo) and are additionally git-ignored inside
 > `configs/` so an accidental copy cannot leak into the public repository.
 
 ---
@@ -127,12 +127,12 @@ merge them, with earlier directories winning on duplicate workspace keys.
 Resolution order (`resolveConfigDirs` in `cmd/turn/main.go`):
 
 1. `--config-dir` flag (highest priority, single directory).
-2. `~/.config/turn/` — **canonical location for personal configs**.
+2. `~/.config/turn/projects/` — **canonical location for personal configs**.
 3. `$TURN_CONFIG_DIR` (legacy alias: `$ACTIVATOR_CONFIG_DIR`).
 4. `./configs` (current working directory).
 5. `<binary_dir>/configs` and `<binary_dir>/../configs` (bundled examples).
 
-If none exist, `~/.config/turn` is used as a fallback (and created by `turn config`).
+If none exist, `~/.config/turn/projects` is used as a fallback (and created by `turn config`).
 
 ---
 
@@ -170,7 +170,7 @@ services:
     port: 30302
 ```
 
-Subdirectories create hierarchical keys: `~/.config/turn/stemsifast/all.yaml` $\rightarrow$ `turn on stemsifast/all`.
+Subdirectories create hierarchical keys: `~/.config/turn/projects/stemsifast/all.yaml` $\rightarrow$ `turn on stemsifast/all`.
 
 ---
 
@@ -208,7 +208,7 @@ eval "$($HOME/DevSpace/activator/bin/turn init 2>/dev/null)" || true
 
 ## Personal Workspaces Catalog (local only — not committed)
 
-These live in `~/.config/turn/` and are git-ignored if copied into `configs/`:
+These live in `~/.config/turn/projects/` and are git-ignored if copied into `configs/`:
 
 | Key | Workspace Name | Workspace Directory | Ports & Services |
 |---|---|---|---|
@@ -303,9 +303,9 @@ git tag v1.0.1 && git push origin v1.0.1
 The `release.yml` workflow builds `turn-darwin-arm64` and `turn-darwin-amd64` and attaches them to the GitHub release.
 
 ### Adding a New Personal Workspace
-1. Create a `.yaml` file under `~/.config/turn/` (never inside the repo):
+1. Create a `.yaml` file under `~/.config/turn/projects/` (never inside the repo):
    ```bash
-   cat << 'EOF' > ~/.config/turn/myproject.yaml
+   cat << 'EOF' > ~/.config/turn/projects/myproject.yaml
    name: My Project
    directory: ~/DevSpace/code/myproject
    services:

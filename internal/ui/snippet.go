@@ -68,7 +68,7 @@ func GenerateSnippet(ws *config.Workspace) string {
 	sb.WriteString("     turn next-port          # Single port\n")
 	sb.WriteString("     turn next-port -c -n 2  # Consecutive ports (e.g. backend + frontend)\n")
 	sb.WriteString("     ```\n")
-	sb.WriteString(fmt.Sprintf("   - Update `~/.config/turn/%s.yaml` with the new service details.\n", ws.Key))
+	sb.WriteString(fmt.Sprintf("   - Update `~/.config/turn/projects/%s.yaml` with the new service details.\n", ws.Key))
 	sb.WriteString(fmt.Sprintf("   - Refresh this section using: `turn snippet %s -w`\n", ws.Key))
 	sb.WriteString(fmt.Sprintf("3. **Pre-flight & Health Checks**: Run `turn check %s` or `turn ports` to inspect active listeners before testing endpoints or debugging startup failures.\n", ws.Key))
 	sb.WriteString(SnippetEndTag + "\n")

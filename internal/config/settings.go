@@ -167,10 +167,26 @@ func (s *Settings) GetReservedPorts() []int {
 func LoadSettings(dirs ...string) (*Settings, error) {
 	settings := &Settings{}
 
-	for _, dir := range dirs {
-		if dir == "" {
-			continue
+	var allDirs []string
+	seen := make(map[string]bool)
+	addDir := func(d string) {
+		expanded := ExpandPath(d)
+		if expanded == "" || seen[expanded] {
+			return
 		}
+		seen[expanded] = true
+		allDirs = append(allDirs, expanded)
+	}
+
+	addDir("~/.config/turn")
+	for _, d := range dirs {
+		addDir(d)
+		if d != "" {
+			addDir(filepath.Dir(ExpandPath(d)))
+		}
+	}
+
+	for _, dir := range allDirs {
 		for _, name := range []string{"settings.yaml", "settings.yml"} {
 			path := filepath.Join(dir, name)
 			data, err := os.ReadFile(path)

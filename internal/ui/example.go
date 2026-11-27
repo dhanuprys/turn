@@ -31,7 +31,7 @@ func PrintExamplesList(w io.Writer, examples []*config.Example) {
 
 	fmt.Fprintf(w, "%sCommands:%s\n", Dim, Reset)
 	fmt.Fprintf(w, "  %sturn example <name>%s             View example YAML configuration\n", Cyan, Reset)
-	fmt.Fprintf(w, "  %sturn example <name> --copy%s      Copy to ~/.config/turn/<name>.yaml\n", Cyan, Reset)
+	fmt.Fprintf(w, "  %sturn example <name> --copy%s      Copy to ~/.config/turn/projects/<name>.yaml\n", Cyan, Reset)
 	fmt.Fprintf(w, "  %sturn example <name> -c --as <n>%s Copy with a custom workspace name\n", Cyan, Reset)
 	fmt.Fprintf(w, "  %sturn example --all%s              Show all example configurations\n", Cyan, Reset)
 	fmt.Fprintln(w)

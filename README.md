@@ -22,7 +22,7 @@ turn ports          # Audits network ports across all projects concurrently in <
 - **⚡ Blazing Fast Port Auditor**: Uses Go goroutines (`net.DialTimeout`) to probe all project ports concurrently in under 15 milliseconds.
 - **🛡️ Pre-Flight Conflict Detection**: Warns you immediately before booting if any required port is already held by another process or workspace.
 - **🛑 Clean Teardown (`turn off`)**: Gracefully shuts down active services (`SIGTERM` with clean `SIGKILL` fallback).
-- **📂 Isolated User Configurations**: Personal project configs live in `~/.config/turn/`, completely decoupled from git so upstream updates never cause merge conflicts.
+- **📂 Isolated User Configurations**: Personal project configs live in `~/.config/turn/projects/`, completely decoupled from git so upstream updates never cause merge conflicts.
 - **🔄 Built-in Auto-Updates**: Non-blocking daily background update checks and one-command upgrades via `turn update`.
 - **🖥️ Dual Shell Support**: First-class Zsh and Bash support with interactive tab completions and current shell directory switching.
 
@@ -78,7 +78,7 @@ source ~/.zshrc
 
 ## ⚙️ Configuration Guide
 
-Workspace configurations are declarative YAML files stored in `~/.config/turn/`.
+Workspace configurations are declarative YAML files stored in `~/.config/turn/projects/`.
 
 ### Creating Your First Workspace
 
@@ -88,18 +88,18 @@ You can copy a pre-built template with one command, or create a configuration ma
 # 1. View built-in templates
 turn examples
 
-# 2. Copy a template directly into your configuration folder
+# 2. Copy a template directly into your projects folder
 turn example fullstack --copy --as my-app
 
 # 3. Edit your new configuration in your editor
 turn config
 ```
 
-Or create a file directly in `~/.config/turn/my-app.yaml`:
+Or create a file directly in `~/.config/turn/projects/my-app.yaml`:
 
 ```bash
-mkdir -p ~/.config/turn
-cat << 'EOF' > ~/.config/turn/my-app.yaml
+mkdir -p ~/.config/turn/projects
+cat << 'EOF' > ~/.config/turn/projects/my-app.yaml
 # Descriptive name shown in banners
 name: My Awesome App
 
@@ -136,14 +136,16 @@ turn on my-app
 ```
 
 ### Hierarchical Workspaces (Subdirectories)
-You can organize workspaces into subdirectories:
+You can organize workspaces into subdirectories inside `projects/`:
 ```text
 ~/.config/turn/
-├── personal/
-│   └── blog.yaml          # -> turn on personal/blog
-└── work/
-    ├── api.yaml           # -> turn on work/api
-    └── all.yaml           # -> turn on work/all
+├── settings.yaml          # Global settings
+└── projects/              # Dedicated workspace directory
+    ├── personal/
+    │   └── blog.yaml      # -> turn on personal/blog
+    └── work/
+        ├── api.yaml       # -> turn on work/api
+        └── all.yaml       # -> turn on work/all
 ```
 
 ---

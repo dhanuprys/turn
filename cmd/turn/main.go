@@ -25,6 +25,9 @@ func resolveConfigDirs(customDir string) []string {
 		return []string{config.ExpandPath(customDir)}
 	}
 
+	// Migrate legacy ~/.config/turn/*.yaml to ~/.config/turn/projects/ if needed
+	config.MigrateLegacyConfigs()
+
 	var dirs []string
 	seen := make(map[string]bool)
 
@@ -39,8 +42,8 @@ func resolveConfigDirs(customDir string) []string {
 		}
 	}
 
-	// 1. User config directory ~/.config/turn
-	addDir("~/.config/turn")
+	// 1. User config directory ~/.config/turn/projects (canonical)
+	addDir("~/.config/turn/projects")
 
 	// 2. Environment variable overrides
 	if env := os.Getenv("TURN_CONFIG_DIR"); env != "" {
@@ -50,19 +53,19 @@ func resolveConfigDirs(customDir string) []string {
 		addDir(env)
 	}
 
-	// 3. Current working directory ./configs
+	// 4. Current working directory ./configs
 	addDir("configs")
 
-	// 4. Relative to executable
+	// 5. Relative to executable
 	if exePath, err := os.Executable(); err == nil {
 		exeDir := filepath.Dir(exePath)
 		addDir(filepath.Join(exeDir, "configs"))
 		addDir(filepath.Join(exeDir, "..", "configs"))
 	}
 
-	// If no directories exist yet, fallback to ~/.config/turn
+	// If no directories exist yet, fallback to ~/.config/turn/projects
 	if len(dirs) == 0 {
-		dirs = append(dirs, config.ExpandPath("~/.config/turn"))
+		dirs = append(dirs, config.ExpandPath("~/.config/turn/projects"))
 	}
 
 	return dirs
@@ -421,8 +424,9 @@ func runConfig() error {
 		}
 	}
 	userDir := config.ExpandPath("~/.config/turn")
-	if err := os.MkdirAll(userDir, 0755); err != nil {
-		return fmt.Errorf("failed to create config directory %s: %w", userDir, err)
+	projectsDir := filepath.Join(userDir, "projects")
+	if err := os.MkdirAll(projectsDir, 0755); err != nil {
+		return fmt.Errorf("failed to create projects directory %s: %w", projectsDir, err)
 	}
 	fmt.Fprintf(os.Stderr, "  %s► Opening %s with %s...%s\n", ui.Cyan, userDir, editor, ui.Reset)
 	cmd := exec.Command(editor, userDir)

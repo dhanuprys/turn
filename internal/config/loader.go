@@ -80,6 +80,14 @@ func FindConfigs(configDirs ...string) ([]*Workspace, error) {
 			if strings.HasPrefix(key, "examples/") || key == "examples" {
 				return nil
 			}
+			// Skip projects directory from being treated as sub-keys when parent is scanned
+			if strings.HasPrefix(key, "projects/") || key == "projects" {
+				return nil
+			}
+			// Skip global settings from being treated as a workspace
+			if key == "settings" {
+				return nil
+			}
 			if seenKeys[key] {
 				return nil
 			}
