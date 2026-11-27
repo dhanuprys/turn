@@ -1,0 +1,25 @@
+# Example Fullstack Web Application
+# Copy this to ~/.config/turn/my-app.yaml and customize for your project
+
+name: Fullstack Workspace
+directory: ~/Projects/my-app
+
+# Optional Docker services from local development environment
+docker:
+  - postgres17
+  - redis
+
+# Environment variables shared by all services in this workspace
+env:
+  NODE_ENV: development
+
+services:
+  - name: Backend API
+    directory: backend
+    command: air
+    port: 8080
+
+  - name: Frontend UI
+    directory: frontend
+    command: npm run dev -- --port 3000
+    port: 3000

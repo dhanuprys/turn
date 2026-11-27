@@ -1,0 +1,576 @@
+package main
+
+import (
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+
+	"activator/internal/config"
+	"activator/internal/launcher"
+	"activator/internal/port"
+	"activator/internal/ui"
+
+	"github.com/urfave/cli/v2"
+)
+
+func resolveConfigDirs(customDir string) []string {
+	if customDir != "" {
+		return []string{config.ExpandPath(customDir)}
+	}
+
+	var dirs []string
+	seen := make(map[string]bool)
+
+	addDir := func(d string) {
+		expanded := config.ExpandPath(d)
+		if expanded == "" || seen[expanded] {
+			return
+		}
+		if info, err := os.Stat(expanded); err == nil && info.IsDir() {
+			seen[expanded] = true
+			dirs = append(dirs, expanded)
+		}
+	}
+
+	// 1. User config directory ~/.config/turn
+	addDir("~/.config/turn")
+
+	// 2. Environment variable overrides
+	if env := os.Getenv("TURN_CONFIG_DIR"); env != "" {
+		addDir(env)
+	}
+	if env := os.Getenv("ACTIVATOR_CONFIG_DIR"); env != "" {
+		addDir(env)
+	}
+
+	// 3. Current working directory ./configs
+	addDir("configs")
+
+	// 4. Relative to executable
+	if exePath, err := os.Executable(); err == nil {
+		exeDir := filepath.Dir(exePath)
+		addDir(filepath.Join(exeDir, "configs"))
+		addDir(filepath.Join(exeDir, "..", "configs"))
+	}
+
+	// If no directories exist yet, fallback to ~/.config/turn
+	if len(dirs) == 0 {
+		dirs = append(dirs, config.ExpandPath("~/.config/turn"))
+	}
+
+	return dirs
+}
+
+func getFlagBool(c *cli.Context, names ...string) bool {
+	for _, name := range names {
+		if c.Bool(name) {
+			return true
+		}
+		for _, ctx := range c.Lineage() {
+			if ctx.Bool(name) {
+				return true
+			}
+		}
+		for _, arg := range c.Args().Slice() {
+			if arg == "--"+name || arg == "-"+name {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func getFirstTarget(c *cli.Context) string {
+	for _, arg := range c.Args().Slice() {
+		if !strings.HasPrefix(arg, "-") {
+			return arg
+		}
+	}
+	return ""
+}
+
+func getConfigDirs(c *cli.Context) []string {
+	dir := c.String("config-dir")
+	if dir == "" {
+		for _, ctx := range c.Lineage() {
+			if d := ctx.String("config-dir"); d != "" {
+				dir = d
+				break
+			}
+		}
+	}
+	return resolveConfigDirs(dir)
+}
+
+func runOn(c *cli.Context, configDirs []string, target string) error {
+	if target == "" {
+		return fmt.Errorf("no workspace specified. Usage: turn on <workspace>\nRun 'turn list' to see available workspaces")
+	}
+
+	ws, err := config.FindWorkspace(target, configDirs...)
+	if err != nil {
+		return err
+	}
+
+	newWindow := getFlagBool(c, "new-window", "w")
+	dryRun := getFlagBool(c, "dry-run")
+
+	return launcher.Launch(ws, newWindow, dryRun)
+}
+
+func runOff(c *cli.Context, configDirs []string, target string) error {
+	if target == "" {
+		return fmt.Errorf("no workspace specified. Usage: turn off <workspace>\nRun 'turn list' to see available workspaces")
+	}
+
+	ws, err := config.FindWorkspace(target, configDirs...)
+	if err != nil {
+		return err
+	}
+
+	stoppedCount, err := port.StopWorkspace(ws)
+	if err != nil {
+		return err
+	}
+
+	ui.PrintStop(os.Stderr, ws, stoppedCount)
+	return nil
+}
+
+func runPorts(c *cli.Context, configDirs []string) error {
+	workspaces, err := config.FindConfigs(configDirs...)
+	if err != nil {
+		return err
+	}
+	if len(workspaces) == 0 {
+		return fmt.Errorf("no workspace configs found in %v", configDirs)
+	}
+
+	statuses, conflicts := port.ScanAll(workspaces)
+	ui.PrintPortsTable(os.Stderr, statuses, conflicts, len(workspaces))
+	return nil
+}
+
+func runCheck(c *cli.Context, configDirs []string, target string) error {
+	if target == "" {
+		return fmt.Errorf("no workspace specified. Usage: turn check <workspace>\nRun 'turn list' to see available workspaces")
+	}
+
+	ws, err := config.FindWorkspace(target, configDirs...)
+	if err != nil {
+		return err
+	}
+
+	statuses := port.ScanWorkspace(ws)
+	ui.PrintCheck(os.Stderr, ws, statuses)
+	return nil
+}
+
+func runList(c *cli.Context, configDirs []string) error {
+	workspaces, err := config.FindConfigs(configDirs...)
+	if err != nil {
+		return err
+	}
+
+	if c.Bool("raw") {
+		for _, ws := range workspaces {
+			fmt.Println(ws.Key)
+		}
+		return nil
+	}
+
+	ui.PrintList(os.Stdout, workspaces)
+	return nil
+}
+
+func runConfig() error {
+	editor := os.Getenv("EDITOR")
+	if editor == "" {
+		if _, err := exec.LookPath("agy-ide"); err == nil {
+			editor = "agy-ide"
+		} else if _, err := exec.LookPath("code"); err == nil {
+			editor = "code"
+		} else {
+			editor = "open"
+		}
+	}
+	userDir := config.ExpandPath("~/.config/turn")
+	if err := os.MkdirAll(userDir, 0755); err != nil {
+		return fmt.Errorf("failed to create config directory %s: %w", userDir, err)
+	}
+	fmt.Fprintf(os.Stderr, "  %s► Opening %s with %s...%s\n", ui.Cyan, userDir, editor, ui.Reset)
+	cmd := exec.Command(editor, userDir)
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+	return cmd.Run()
+}
+
+func runUpdate() error {
+	fmt.Fprintf(os.Stderr, "%s╔══════════════════════════════════════════════╗%s\n", ui.Cyan, ui.Reset)
+	fmt.Fprintf(os.Stderr, "%s║%s  %s🔄 Updating Turn from GitHub...%s\n", ui.Cyan, ui.Reset, ui.Bold, ui.Reset)
+	fmt.Fprintf(os.Stderr, "%s╚══════════════════════════════════════════════╝%s\n", ui.Cyan, ui.Reset)
+
+	var repoDir string
+	if env := os.Getenv("TURN_HOME"); env != "" {
+		repoDir = config.ExpandPath(env)
+	} else if exePath, err := os.Executable(); err == nil {
+		exeDir := filepath.Dir(exePath)
+		if info, err := os.Stat(filepath.Join(exeDir, "..", ".git")); err == nil && info.IsDir() {
+			repoDir = filepath.Clean(filepath.Join(exeDir, ".."))
+		} else if info, err := os.Stat(filepath.Join(exeDir, ".git")); err == nil && info.IsDir() {
+			repoDir = exeDir
+		}
+	}
+
+	if repoDir == "" {
+		repoDir = config.ExpandPath("~/DevSpace/activator")
+	}
+
+	if _, err := os.Stat(filepath.Join(repoDir, ".git")); err != nil {
+		return fmt.Errorf("Turn repository not found at %s. Please run 'git pull' manually in your clone directory", repoDir)
+	}
+
+	cmd := exec.Command("git", "pull", "--ff-only", "origin", "main")
+	cmd.Dir = repoDir
+	cmd.Stdout = os.Stderr
+	cmd.Stderr = os.Stderr
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("failed to pull updates: %w", err)
+	}
+
+	if _, err := exec.LookPath("go"); err == nil {
+		fmt.Fprintf(os.Stderr, "  %s► Recompiling Turn binary...%s\n", ui.Yellow, ui.Reset)
+		buildCmd := exec.Command("go", "build", "-o", filepath.Join(repoDir, "bin", "turn"), "./cmd/turn")
+		buildCmd.Dir = repoDir
+		buildCmd.Stdout = os.Stderr
+		buildCmd.Stderr = os.Stderr
+		if err := buildCmd.Run(); err != nil {
+			return fmt.Errorf("failed to recompile binary: %w", err)
+		}
+		_ = os.Symlink("turn", filepath.Join(repoDir, "bin", "activator"))
+	}
+
+	fmt.Fprintf(os.Stderr, "  %s✔ Turn successfully updated to the latest version!%s\n", ui.Green, ui.Reset)
+	return nil
+}
+
+func runInit() error {
+	exeDir := ""
+	if exePath, err := os.Executable(); err == nil {
+		exeDir = filepath.Dir(exePath)
+	} else {
+		exeDir = config.ExpandPath("~/DevSpace/activator/bin")
+	}
+
+	script := fmt.Sprintf(`# Turn — macOS Terminal Workspace Launcher & Port Manager
+# https://github.com/dhanuprys/turn
+
+export PATH="%s:$PATH"
+
+turn() {
+    local cmd="$1"
+    if [ "$cmd" = "on" ] || [ "$cmd" = "boot" ] || [ "$cmd" = "start" ] || [ "$cmd" = "up" ]; then
+        shift
+        local target_dir
+        target_dir="$(command turn on "$@")"
+        local ret=$?
+        if [ $ret -eq 0 ] && [ -n "$target_dir" ] && [ -d "$target_dir" ]; then
+            cd "$target_dir"
+        fi
+        return $ret
+    fi
+
+    case "$cmd" in
+        off|stop|down)
+            shift
+            command turn off "$@"
+            ;;
+        ports|-p|--ports|status|list|-l|--list|ls|check|-c|--check|config|init|update|help|-h|--help|-v|--version|version)
+            command turn "$@"
+            ;;
+        "")
+            command turn --help
+            ;;
+        *)
+            local target_dir
+            target_dir="$(command turn on "$@")"
+            local ret=$?
+            if [ $ret -eq 0 ] && [ -n "$target_dir" ] && [ -d "$target_dir" ]; then
+                cd "$target_dir"
+            fi
+            return $ret
+            ;;
+    esac
+}
+
+# Backward compatibility aliases
+boot() {
+    case "$1" in
+        -l|--list|list|ls)
+            turn list "${@:2}"
+            ;;
+        -p|--ports|ports|status)
+            turn ports "${@:2}"
+            ;;
+        -c|--check|check)
+            shift
+            turn check "$@"
+            ;;
+        -s|--stop|stop|off|down)
+            shift
+            turn off "$@"
+            ;;
+        -h|--help|help)
+            turn --help
+            ;;
+        *)
+            turn on "$@"
+            ;;
+    esac
+}
+
+boot-config() {
+    turn config "$@"
+}
+
+# Zsh auto-completion
+if [ -n "$ZSH_VERSION" ]; then
+    _turn_completion() {
+        local -a workspaces subcommands
+        workspaces=(${(f)"$(turn list --raw 2>/dev/null)"})
+
+        subcommands=(
+            'on:Turn on workspace services in Terminal'
+            'off:Turn off workspace services (graceful shutdown)'
+            'ports:Show global port allocation & conflict map'
+            'status:Show global port allocation & conflict map'
+            'check:Check port availability for a workspace'
+            'list:List all available workspaces'
+            'config:Open workspace configurations in IDE'
+            'update:Update Turn from GitHub'
+            '-w:Open in dedicated new Terminal window'
+            '--new-window:Open in dedicated new Terminal window'
+            '--dry-run:Display AppleScript without executing'
+            '-h:Display help'
+            '--help:Display help'
+        )
+
+        _arguments -s \
+            '1:subcommand or workspace:->args' \
+            '2:workspace:->workspaces' && return 0
+
+        case "$state" in
+            args)
+                _describe -t subcommands 'commands' subcommands
+                _describe -t workspaces 'available workspaces' workspaces
+                ;;
+            workspaces)
+                _describe -t workspaces 'available workspaces' workspaces
+                ;;
+        esac
+    }
+
+    if (( $+functions[compdef] )); then
+        compdef _turn_completion turn boot activator 2>/dev/null || true
+    fi
+fi
+
+# Bash auto-completion
+if [ -n "$BASH_VERSION" ]; then
+    _turn_bash_completion() {
+        local cur prev
+        cur="${COMP_WORDS[COMP_CWORD]}"
+        prev="${COMP_WORDS[COMP_CWORD-1]}"
+        local subcommands="on off ports status check list config update init --help --new-window -w --dry-run"
+        if [ "$COMP_CWORD" -eq 1 ]; then
+            local workspaces
+            workspaces="$(turn list --raw 2>/dev/null)"
+            COMPREPLY=($(compgen -W "${subcommands} ${workspaces}" -- "$cur"))
+        elif [ "$COMP_CWORD" -eq 2 ]; then
+            case "$prev" in
+                on|off|check)
+                    local workspaces
+                    workspaces="$(turn list --raw 2>/dev/null)"
+                    COMPREPLY=($(compgen -W "${workspaces}" -- "$cur"))
+                    ;;
+            esac
+        fi
+    }
+    complete -F _turn_bash_completion turn boot activator 2>/dev/null || true
+fi
+`, exeDir)
+
+	fmt.Print(script)
+	return nil
+}
+
+func main() {
+	app := &cli.App{
+		Name:    "turn",
+		Version: "1.0.0",
+		Usage:   "Turn on and off macOS development workspace stacks with port management",
+		Flags: []cli.Flag{
+			&cli.StringFlag{
+				Name:    "config-dir",
+				Usage:   "Path to workspace configs directory (defaults to ~/.config/turn and configs/)",
+				EnvVars: []string{"TURN_CONFIG_DIR", "ACTIVATOR_CONFIG_DIR"},
+			},
+			&cli.BoolFlag{
+				Name:    "new-window",
+				Aliases: []string{"w"},
+				Usage:   "Launch workspace in a dedicated new Terminal window",
+			},
+			&cli.BoolFlag{
+				Name:  "dry-run",
+				Usage: "Display AppleScript and commands without launching",
+			},
+			&cli.BoolFlag{
+				Name:    "list",
+				Aliases: []string{"l"},
+				Usage:   "List all available workspaces",
+			},
+			&cli.BoolFlag{
+				Name:    "ports",
+				Aliases: []string{"p"},
+				Usage:   "Show global port allocation & conflict map",
+			},
+			&cli.StringFlag{
+				Name:    "check",
+				Aliases: []string{"c"},
+				Usage:   "Check port availability for a workspace",
+			},
+			&cli.StringFlag{
+				Name:    "stop",
+				Aliases: []string{"s"},
+				Usage:   "Stop running services on workspace ports",
+			},
+		},
+		Commands: []*cli.Command{
+			{
+				Name:      "on",
+				Aliases:   []string{"boot", "start", "up"},
+				Usage:     "Turn on workspace services in Terminal tabs",
+				ArgsUsage: "<workspace>",
+				Flags: []cli.Flag{
+					&cli.BoolFlag{
+						Name:    "new-window",
+						Aliases: []string{"w"},
+						Usage:   "Launch tabs in a dedicated new Terminal window",
+					},
+					&cli.BoolFlag{
+						Name:  "dry-run",
+						Usage: "Display AppleScript without executing",
+					},
+				},
+				Action: func(c *cli.Context) error {
+					return runOn(c, getConfigDirs(c), getFirstTarget(c))
+				},
+			},
+			{
+				Name:      "off",
+				Aliases:   []string{"stop", "down"},
+				Usage:     "Turn off running services on workspace ports",
+				ArgsUsage: "<workspace>",
+				Action: func(c *cli.Context) error {
+					return runOff(c, getConfigDirs(c), getFirstTarget(c))
+				},
+			},
+			{
+				Name:    "ports",
+				Aliases: []string{"status", "-p", "--ports"},
+				Usage:   "Show global port allocation & conflict map",
+				Action: func(c *cli.Context) error {
+					return runPorts(c, getConfigDirs(c))
+				},
+			},
+			{
+				Name:      "check",
+				Aliases:   []string{"-c", "--check"},
+				Usage:     "Check port availability and detect conflicts for a workspace",
+				ArgsUsage: "<workspace>",
+				Action: func(c *cli.Context) error {
+					return runCheck(c, getConfigDirs(c), getFirstTarget(c))
+				},
+			},
+			{
+				Name:    "list",
+				Aliases: []string{"ls", "-l", "--list"},
+				Usage:   "List all available workspaces",
+				Flags: []cli.Flag{
+					&cli.BoolFlag{
+						Name:  "raw",
+						Usage: "Print only workspace keys (one per line)",
+					},
+				},
+				Action: func(c *cli.Context) error {
+					return runList(c, getConfigDirs(c))
+				},
+			},
+			{
+				Name:    "config",
+				Aliases: []string{"edit"},
+				Usage:   "Open user workspace configurations in IDE (~/.config/turn)",
+				Action: func(c *cli.Context) error {
+					return runConfig()
+				},
+			},
+			{
+				Name:    "update",
+				Aliases: []string{"upgrade"},
+				Usage:   "Update Turn to the latest version from GitHub",
+				Action: func(c *cli.Context) error {
+					return runUpdate()
+				},
+			},
+			{
+				Name:  "init",
+				Usage: "Emit shell integration script for ~/.zshrc or ~/.bashrc",
+				Action: func(c *cli.Context) error {
+					return runInit()
+				},
+			},
+		},
+		Action: func(c *cli.Context) error {
+			dirs := getConfigDirs(c)
+
+			if c.Bool("list") {
+				return runList(c, dirs)
+			}
+			if c.Bool("ports") {
+				return runPorts(c, dirs)
+			}
+			if target := c.String("check"); target != "" {
+				return runCheck(c, dirs, target)
+			}
+			if target := c.String("stop"); target != "" {
+				return runOff(c, dirs, target)
+			}
+
+			if target := getFirstTarget(c); target != "" {
+				switch target {
+				case "ports", "status":
+					return runPorts(c, dirs)
+				case "list", "ls":
+					return runList(c, dirs)
+				case "config", "edit":
+					return runConfig()
+				case "update", "upgrade":
+					return runUpdate()
+				case "init":
+					return runInit()
+				default:
+					return runOn(c, dirs, target)
+				}
+			}
+
+			return cli.ShowAppHelp(c)
+		},
+	}
+
+	if err := app.Run(os.Args); err != nil {
+		fmt.Fprintf(os.Stderr, "%s✖ Error:%s %s\n", ui.Red, ui.Reset, err.Error())
+		os.Exit(1)
+	}
+}

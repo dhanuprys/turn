@@ -1,0 +1,38 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.24'
+          cache: true
+
+      - name: Build Binaries
+        run: |
+          mkdir -p dist
+          # Build Apple Silicon binary (darwin/arm64)
+          GOOS=darwin GOARCH=arm64 go build -ldflags="-s -w" -o dist/turn-darwin-arm64 ./cmd/turn
+          # Build Intel Mac binary (darwin/amd64)
+          GOOS=darwin GOARCH=amd64 go build -ldflags="-s -w" -o dist/turn-darwin-amd64 ./cmd/turn
+
+      - name: Create Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/turn-darwin-arm64
+            dist/turn-darwin-amd64
+          generate_release_notes: true

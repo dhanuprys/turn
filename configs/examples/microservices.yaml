@@ -1,0 +1,31 @@
+# Example Microservices Stack
+# Copy this to ~/.config/turn/microservices.yaml and customize for your project
+
+name: Microservices Platform
+directory: ~/Projects/platform
+
+docker:
+  - postgres17
+  - redis
+  - mongodb
+
+services:
+  - name: API Gateway
+    directory: services/gateway
+    command: go run .
+    port: 8000
+
+  - name: Auth Service
+    directory: services/auth
+    command: bun run start
+    port: 8001
+
+  - name: Worker Service
+    directory: services/worker
+    command: python3 -m uvicorn main:app --port 8002 --reload
+    port: 8002
+
+  - name: Web Dashboard
+    directory: apps/web
+    command: npm run dev -- --port 3000
+    port: 3000

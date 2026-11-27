@@ -1,0 +1,161 @@
+# ⚡ Turn
+
+**Turn** is a high-performance macOS terminal workspace launcher, development stack orchestrator, and port conflict manager built with Go.
+
+It replaces messy shell scripts, manual tab opening, and port hunting with simple, declarative YAML configuration files and instant commands:
+
+```bash
+turn on my-app      # Boots all services in Terminal tabs & jumps to your project
+turn off my-app     # Gracefully stops all processes on that workspace's ports
+turn ports          # Audits network ports across all projects concurrently in <15ms
+```
+
+---
+
+## ✨ Features
+
+- **🚀 Instant Tab Batching**: Launches all workspace services in a single AppleScript batch (~1s total) without window focus bouncing or keyboard hijacking.
+- **⚡ Blazing Fast Port Auditor**: Uses Go goroutines (`net.DialTimeout`) to probe all project ports concurrently in under 15 milliseconds.
+- **🛡️ Pre-Flight Conflict Detection**: Warns you immediately before booting if any required port is already held by another process or workspace.
+- **🛑 Clean Teardown (`turn off`)**: Gracefully shuts down active services (`SIGTERM` with clean `SIGKILL` fallback).
+- **📂 Isolated User Configurations**: Personal project configs live in `~/.config/turn/`, completely decoupled from git so upstream updates never cause merge conflicts.
+- **🔄 Built-in Auto-Updates**: Non-blocking daily background update checks and one-command upgrades via `turn update`.
+- **🖥️ Dual Shell Support**: First-class Zsh and Bash support with interactive tab completions and current shell directory switching.
+
+---
+
+## 📦 Quick Installation
+
+### 1. Clone Turn
+Clone Turn into `~/.turn` (or any directory of your choice):
+
+```bash
+git clone https://github.com/dhanuprys/turn.git ~/.turn
+```
+
+### 2. Add to Shell Profile
+Add the universal bootstrap line to your `~/.zshrc` (or `~/.bashrc`):
+
+```bash
+echo 'source "$HOME/.turn/turn.sh"' >> ~/.zshrc
+```
+
+*(For Bash users, append to `~/.bashrc` instead)*
+
+### 3. Reload Shell
+```bash
+source ~/.zshrc
+```
+
+> **Note**: If you have `go` installed, Turn compiles automatically. If not, Turn downloads the precompiled binary directly for your macOS architecture (`arm64` Apple Silicon or `amd64` Intel).
+
+---
+
+## 🎯 Usage Cheat Sheet
+
+| Command | Description |
+|---|---|
+| `turn on <workspace>` | Boots services in Terminal tabs and redirects shell to the project directory |
+| `turn on -w <workspace>` | Boots services into a **dedicated new Terminal window** |
+| `turn on --dry-run <workspace>` | Previews generated AppleScript and commands without launching |
+| `turn <workspace>` | Shorthand for `turn on <workspace>` |
+| `turn off <workspace>` | Gracefully stops all running services listening on workspace ports |
+| `turn ports` (or `turn status`) | Displays global port allocation map, active listeners, and detects collisions |
+| `turn check <workspace>` | Checks port availability and identifies conflicts for a specific workspace |
+| `turn list` | Lists all available workspaces |
+| `turn config` | Opens your `~/.config/turn` directory in your configured editor (`$EDITOR`, `code`, etc.) |
+| `turn update` | Pulls the latest version from GitHub and recompiles/updates automatically |
+
+---
+
+## ⚙️ Configuration Guide
+
+Workspace configurations are declarative YAML files stored in `~/.config/turn/`.
+
+### Creating Your First Workspace
+
+Run `turn config` or create a file directly in `~/.config/turn/`:
+
+```bash
+mkdir -p ~/.config/turn
+cat << 'EOF' > ~/.config/turn/my-app.yaml
+# Descriptive name shown in banners
+name: My Awesome App
+
+# Base project directory (~ and environment variables are expanded)
+directory: ~/Projects/my-app
+
+# Optional: Docker container dependencies
+docker:
+  - postgres17
+  - redis
+
+# Optional: Environment variables shared across all services
+env:
+  NODE_ENV: development
+
+# Services to spawn in dedicated Terminal tabs
+services:
+  - name: Backend API
+    directory: backend             # Relative to workspace directory, or absolute
+    command: air
+    port: 8080                    # Explicit port (auto-extracted from command if omitted)
+
+  - name: Frontend UI
+    directory: frontend
+    command: npm run dev -- --port 3000
+    port: 3000
+EOF
+```
+
+Now you can immediately launch it:
+
+```bash
+turn on my-app
+```
+
+### Hierarchical Workspaces (Subdirectories)
+You can organize workspaces into subdirectories:
+```text
+~/.config/turn/
+├── personal/
+│   └── blog.yaml          # -> turn on personal/blog
+└── work/
+    ├── api.yaml           # -> turn on work/api
+    └── all.yaml           # -> turn on work/all
+```
+
+---
+
+## 🔄 How Auto-Updating Works
+
+1. **Daily Background Check**: When opening a terminal session, `turn.sh` checks once every 24 hours in a detached background subshell (`git fetch origin main`). It **never adds startup latency** to your terminal.
+2. **Notification**: If an update is detected, Turn gently displays:
+   ```text
+   💡 A new version of Turn is available! Run turn update to upgrade.
+   ```
+3. **One-Command Upgrade**:
+   ```bash
+   turn update
+   ```
+   This fast-forwards the repository and recompiles the binary in seconds.
+
+---
+
+## 🤝 Contributing
+
+Contributions, issues, and feature requests are welcome!
+
+```bash
+# Run tests
+go test -v ./...
+
+# Build binary
+go build -o bin/turn ./cmd/turn
+```
+
+---
+
+## 📄 License
+
+MIT License. See [LICENSE](LICENSE) for details.

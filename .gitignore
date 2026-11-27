@@ -1,0 +1,42 @@
+# Compiled Binaries & Outputs
+bin/
+/turn
+/activator
+*.exe
+*.test
+*.out
+dist/
+
+# User Workspace Configurations
+# (Personal configs should be kept in ~/.config/turn)
+configs/*.yaml
+configs/*.yml
+configs/**/*.yaml
+configs/**/*.yml
+!configs/examples/
+!configs/examples/**
+
+# Runtime & Update Cache
+.last_update_check
+.cache/
+
+# OS-generated files
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
+Thumbs.db
+
+# IDE & Editor files
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+.agy/
+
+# Test artifacts
+coverage.txt
+coverage.out
