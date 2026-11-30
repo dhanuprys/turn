@@ -106,7 +106,7 @@ func BuildAppleScript(tabs []TabCommand, newWindow bool) string {
 }
 
 // Launch initiates the workspace by opening tabs in macOS Terminal.
-func Launch(ws *config.Workspace, newWindow bool, dryRun bool) error {
+func Launch(ws *config.Workspace, allWorkspaces []*config.Workspace, newWindow bool, dryRun bool) error {
 	// 1. Directory validation & preparation
 	var validTabs []TabCommand
 	for _, svc := range ws.Services {
@@ -139,22 +139,38 @@ func Launch(ws *config.Workspace, newWindow bool, dryRun bool) error {
 		return fmt.Errorf("no valid services to launch in workspace %s", ws.Key)
 	}
 
-	// 2. Pre-flight port check
+	// 2. Pre-flight port check using one coherent snapshot.
 	var foreignWarnings []string
 	var alreadyActive []string
-	for _, svc := range ws.Services {
-		if svc.Port <= 0 {
-			continue
+	var configWarnings []string
+
+	for _, s := range port.ScanWorkspace(ws, allWorkspaces...) {
+		svcName := "—"
+		if len(s.Services) > 0 {
+			svcName = s.Services[0]
 		}
-		listening, pid, proc := port.CheckPort(svc.Port)
-		if listening {
-			if port.IsPortOwnedByService(svc.Port, svc.Directory, ws.Directory) {
-				alreadyActive = append(alreadyActive, fmt.Sprintf("Port %d already active (PID %d %s) [%s]",
-					svc.Port, pid, proc, svc.Name))
-			} else {
-				foreignWarnings = append(foreignWarnings, fmt.Sprintf("Port %d in use by PID %d (%s) [%s]",
-					svc.Port, pid, proc, svc.Name))
+
+		if s.Listening {
+			proc := "owner unknown"
+			if s.PID > 0 {
+				proc = fmt.Sprintf("PID %d %s", s.PID, s.ProcessName)
 			}
+			if s.IsSelf {
+				alreadyActive = append(alreadyActive, fmt.Sprintf("Port %d already active (%s) [%s]",
+					s.Port, proc, svcName))
+			} else {
+				foreignWarnings = append(foreignWarnings, fmt.Sprintf("Port %d in use by %s [%s]",
+					s.Port, proc, svcName))
+			}
+		}
+
+		if s.Duplicate {
+			configWarnings = append(configWarnings, fmt.Sprintf("Port %d is declared by multiple services in this workspace [%s]",
+				s.Port, svcName))
+		}
+		if len(s.Collisions) > 0 {
+			configWarnings = append(configWarnings, fmt.Sprintf("Port %d is also configured by %s [%s]",
+				s.Port, strings.Join(s.Collisions, ", "), svcName))
 		}
 	}
 
@@ -208,7 +224,9 @@ func Launch(ws *config.Workspace, newWindow bool, dryRun bool) error {
 		}
 		warnCard.AddLine("", fmt.Sprintf("%sTip: Free these ports or assign new ports via 'turn next-port' before launching.%s", ui.Amber, ui.Reset))
 		warnCard.Render(os.Stderr)
-	} else if len(alreadyActive) > 0 {
+	}
+
+	if len(alreadyActive) > 0 {
 		fmt.Fprintln(os.Stderr)
 		infoCard := ui.NewCard("ℹ Services Already Active")
 		infoCard.BorderColor = ui.Sky
@@ -220,6 +238,20 @@ func Launch(ws *config.Workspace, newWindow bool, dryRun bool) error {
 		}
 		infoCard.AddLine("", fmt.Sprintf("%sTip: Run 'turn off %s' first if you wish to cleanly restart them.%s", ui.Slate, ws.Key, ui.Reset))
 		infoCard.Render(os.Stderr)
+	}
+
+	if len(configWarnings) > 0 {
+		fmt.Fprintln(os.Stderr)
+		configCard := ui.NewCard("⚠ Configuration Warnings")
+		configCard.BorderColor = ui.Amber
+		configCard.TitleColor = ui.Amber + ui.Bold
+		configCard.Width = 86
+		configCard.AddLine("Port declarations may collide before services even start:")
+		for _, w := range configWarnings {
+			configCard.AddLine(fmt.Sprintf("  %s•%s %s%s%s", ui.Amber, ui.Reset, ui.Slate, w, ui.Reset))
+		}
+		configCard.AddLine("", fmt.Sprintf("%sTip: Assign distinct ports via 'turn next-port' to avoid bind failures.%s", ui.Slate, ui.Reset))
+		configCard.Render(os.Stderr)
 	}
 
 	script := BuildAppleScript(validTabs, newWindow)

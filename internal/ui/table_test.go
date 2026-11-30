@@ -97,3 +97,76 @@ func TestPrintPortsTable(t *testing.T) {
 		t.Errorf("expected conflict warning, got %s", out)
 	}
 }
+
+func TestPrintPortsTableRunningAndForeign(t *testing.T) {
+	var buf bytes.Buffer
+	ports := []port.PortStatus{
+		{
+			Port:           20000,
+			Listening:      true,
+			IsSelf:         true,
+			OwnerWorkspace: "badhi",
+			PID:            36105,
+			ProcessName:    "node",
+			Workspaces:     []string{"badhi"},
+			Services:       []string{"Web"},
+		},
+		{
+			Port:        20001,
+			Listening:   true,
+			IsSelf:      false,
+			PID:         99999,
+			ProcessName: "rogue",
+			Workspaces:  []string{"badhi"},
+			Services:    []string{"API"},
+		},
+		{
+			Port:       20002,
+			Listening:  false,
+			Duplicate:  true,
+			Workspaces: []string{"badhi"},
+			Services:   []string{"Worker"},
+		},
+	}
+
+	PrintPortsTable(&buf, ports, nil, 1)
+	out := buf.String()
+
+	if !strings.Contains(out, "● RUNNING") {
+		t.Errorf("expected ● RUNNING in output, got %s", out)
+	}
+	if !strings.Contains(out, "✖ FOREIGN") {
+		t.Errorf("expected ✖ FOREIGN in output, got %s", out)
+	}
+	if !strings.Contains(out, "⚠ DUPLICATE") {
+		t.Errorf("expected ⚠ DUPLICATE in output, got %s", out)
+	}
+	if !strings.Contains(out, "1 own / 1 foreign") {
+		t.Errorf("expected metrics to show own/foreign split, got %s", out)
+	}
+}
+
+func TestPrintStopWithSkipped(t *testing.T) {
+	var buf bytes.Buffer
+	ws := &config.Workspace{Key: "myws", Name: "My Workspace"}
+
+	result := port.StopResult{
+		Stopped: 2,
+		Skipped: []port.PortStatus{
+			{Port: 8080, PID: 1234, ProcessName: "nginx", Services: []string{"Web"}},
+		},
+	}
+
+	PrintStop(&buf, ws, result)
+	out := buf.String()
+
+	if !strings.Contains(out, "Stopped 2 service process(es)") {
+		t.Errorf("expected stopped count, got %s", out)
+	}
+	if !strings.Contains(out, "Skipped 1 port(s)") {
+		t.Errorf("expected skipped warning, got %s", out)
+	}
+	if !strings.Contains(out, "--force") {
+		t.Errorf("expected --force tip in output, got %s", out)
+	}
+}

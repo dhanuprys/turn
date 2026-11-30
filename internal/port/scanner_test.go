@@ -3,7 +3,9 @@ package port
 import (
 	"fmt"
 	"net"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -194,5 +196,58 @@ func TestScanWorkspaceWithCollisions(t *testing.T) {
 
 	if len(statuses[0].Collisions) != 1 || statuses[0].Collisions[0] != "app2" {
 		t.Errorf("expected collision with app2, got %v", statuses[0].Collisions)
+	}
+}
+
+func TestScanWorkspaceDuplicate(t *testing.T) {
+	ws := &config.Workspace{
+		Key:  "dup-app",
+		Name: "Dup App",
+		Services: []config.Service{
+			{Name: "Web", Port: 29991},
+			{Name: "Worker", Port: 29991}, // duplicate inside same workspace
+		},
+	}
+
+	statuses := ScanWorkspace(ws)
+	if len(statuses) != 2 {
+		t.Fatalf("expected 2 statuses, got %d", len(statuses))
+	}
+	if !statuses[0].Duplicate || !statuses[1].Duplicate {
+		t.Errorf("expected both statuses to be flagged as Duplicate, got %v and %v",
+			statuses[0].Duplicate, statuses[1].Duplicate)
+	}
+}
+
+func TestPathTokens(t *testing.T) {
+	cmd := `node /Users/dhanu/project/server.js --config=/Users/dhanu/project/cfg.json -f "file:///Users/dhanu/project/data.db" --port=3000`
+	tokens := pathTokens(cmd)
+
+	expected := []string{
+		"/Users/dhanu/project/server.js",
+		"/Users/dhanu/project/cfg.json",
+		"/Users/dhanu/project/data.db",
+	}
+
+	if len(tokens) != len(expected) {
+		t.Fatalf("expected %d tokens, got %d: %v", len(expected), len(tokens), tokens)
+	}
+	for i, exp := range expected {
+		if tokens[i] != exp {
+			t.Errorf("token %d: expected %q, got %q", i, exp, tokens[i])
+		}
+	}
+}
+
+func TestIsDirOrSubdirHomeGuard(t *testing.T) {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		t.Skip("skipping home guard test: cannot resolve UserHomeDir")
+	}
+
+	// Target is a child of home, but parent is bare home: must be guarded (false)
+	target := filepath.Join(home, "DevSpace", "project")
+	if isDirOrSubdir(target, home) {
+		t.Errorf("expected isDirOrSubdir(target, home) to be false (broad parent guarded), got true")
 	}
 }

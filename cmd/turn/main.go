@@ -91,8 +91,17 @@ func getFlagBool(c *cli.Context, names ...string) bool {
 }
 
 func getFirstTarget(c *cli.Context) string {
-	for _, arg := range c.Args().Slice() {
+	args := c.Args().Slice()
+	for i, arg := range args {
 		if !strings.HasPrefix(arg, "-") {
+			if arg == "on" || arg == "boot" || arg == "start" || arg == "up" {
+				for j := i + 1; j < len(args); j++ {
+					if !strings.HasPrefix(args[j], "-") {
+						return args[j]
+					}
+				}
+				return ""
+			}
 			return arg
 		}
 	}
@@ -105,6 +114,18 @@ func getConfigDirs(c *cli.Context) []string {
 		for _, ctx := range c.Lineage() {
 			if d := ctx.String("config-dir"); d != "" {
 				dir = d
+				break
+			}
+		}
+	}
+	if dir == "" {
+		for i := 0; i < len(os.Args); i++ {
+			arg := os.Args[i]
+			if arg == "--config-dir" && i+1 < len(os.Args) {
+				dir = os.Args[i+1]
+				break
+			} else if strings.HasPrefix(arg, "--config-dir=") {
+				dir = strings.TrimPrefix(arg, "--config-dir=")
 				break
 			}
 		}
@@ -124,8 +145,9 @@ func runOn(c *cli.Context, configDirs []string, target string) error {
 
 	newWindow := getFlagBool(c, "new-window", "w")
 	dryRun := getFlagBool(c, "dry-run")
+	allWorkspaces, _ := config.FindConfigs(configDirs...)
 
-	if err := launcher.Launch(ws, newWindow, dryRun); err != nil {
+	if err := launcher.Launch(ws, allWorkspaces, newWindow, dryRun); err != nil {
 		return err
 	}
 
@@ -147,12 +169,13 @@ func runOff(c *cli.Context, configDirs []string, target string) error {
 		return err
 	}
 
-	stoppedCount, err := port.StopWorkspace(ws)
+	force := getFlagBool(c, "force", "f")
+	result, err := port.StopWorkspace(ws, force)
 	if err != nil {
 		return err
 	}
 
-	ui.PrintStop(os.Stderr, ws, stoppedCount)
+	ui.PrintStop(os.Stderr, ws, result)
 	return nil
 }
 
@@ -891,7 +914,14 @@ func main() {
 				Usage:     "Gracefully terminate all running services listening on workspace ports",
 				ArgsUsage: "<workspace>",
 				Description: "Finds all active process listeners bound to ports declared in the workspace configuration\n" +
-					"and sends SIGTERM (with SIGKILL escalation after 3s).",
+					"and sends SIGTERM (with SIGKILL escalation). Foreign processes are skipped unless --force is given.",
+				Flags: []cli.Flag{
+					&cli.BoolFlag{
+						Name:    "force",
+						Aliases: []string{"f"},
+						Usage:   "Force terminate foreign processes occupying declared workspace ports",
+					},
+				},
 				Action: func(c *cli.Context) error {
 					return runOff(c, getConfigDirs(c), getFirstTarget(c))
 				},
@@ -907,10 +937,10 @@ func main() {
 				},
 			},
 			{
-				Name:      "check",
-				Aliases:   []string{"-c", "--check"},
-				Usage:     "Audit port availability and detect process conflicts for a specific workspace",
-				ArgsUsage: "<workspace>",
+				Name:        "check",
+				Aliases:     []string{"-c", "--check"},
+				Usage:       "Audit port availability and detect process conflicts for a specific workspace",
+				ArgsUsage:   "<workspace>",
 				Description: "Verifies whether each service port in the target workspace is free or already bound by an active process.",
 				Action: func(c *cli.Context) error {
 					return runCheck(c, getConfigDirs(c), getFirstTarget(c))
@@ -944,9 +974,9 @@ func main() {
 				},
 			},
 			{
-				Name:    "list",
-				Aliases: []string{"ls", "-l", "--list"},
-				Usage:   "List all available workspace configurations",
+				Name:        "list",
+				Aliases:     []string{"ls", "-l", "--list"},
+				Usage:       "List all available workspace configurations",
 				Description: "Scans ~/.config/turn/projects and displays registered workspace keys with usage hints.",
 				Flags: []cli.Flag{
 					&cli.BoolFlag{
@@ -996,9 +1026,9 @@ func main() {
 				},
 			},
 			{
-				Name:    "snippet",
-				Aliases: []string{"prompt"},
-				Usage:   "Generate Markdown project & port documentation snippet for AI coding agents",
+				Name:      "snippet",
+				Aliases:   []string{"prompt"},
+				Usage:     "Generate Markdown project & port documentation snippet for AI coding agents",
 				ArgsUsage: "<workspace>",
 				Description: "Generates formatted Markdown detailing the workspace services, assigned ports, and runtime guidelines\n" +
 					"bounded by <!-- turn:start --> and <!-- turn:end --> tags. Can write directly to AGENTS.md or copy to clipboard.",
@@ -1065,9 +1095,9 @@ func main() {
 				},
 			},
 			{
-				Name:    "config",
-				Aliases: []string{"edit"},
-				Usage:   "Open user workspace configurations in editor or IDE (~/.config/turn)",
+				Name:        "config",
+				Aliases:     []string{"edit"},
+				Usage:       "Open user workspace configurations in editor or IDE (~/.config/turn)",
 				Description: "Launches ~/.config/turn using $EDITOR, agy-ide, code, or open.",
 				Action: func(c *cli.Context) error {
 					return runConfig()

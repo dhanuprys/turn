@@ -7,7 +7,7 @@ import (
 
 func TestBuildShellCommand(t *testing.T) {
 	cmd := BuildShellCommand("Test Service", "/path/to/dir", "npm run dev", map[string]string{
-		"PORT": "3000",
+		"PORT":         "3000",
 		"MALICIOUS;RM": "true", // invalid env key should be skipped
 	})
 
