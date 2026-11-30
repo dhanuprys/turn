@@ -140,15 +140,21 @@ func Launch(ws *config.Workspace, newWindow bool, dryRun bool) error {
 	}
 
 	// 2. Pre-flight port check
-	var warnings []string
+	var foreignWarnings []string
+	var alreadyActive []string
 	for _, svc := range ws.Services {
 		if svc.Port <= 0 {
 			continue
 		}
 		listening, pid, proc := port.CheckPort(svc.Port)
 		if listening {
-			warnings = append(warnings, fmt.Sprintf("Port %d in use by PID %d (%s) [%s]",
-				svc.Port, pid, proc, svc.Name))
+			if port.IsPortOwnedByService(svc.Port, svc.Directory, ws.Directory) {
+				alreadyActive = append(alreadyActive, fmt.Sprintf("Port %d already active (PID %d %s) [%s]",
+					svc.Port, pid, proc, svc.Name))
+			} else {
+				foreignWarnings = append(foreignWarnings, fmt.Sprintf("Port %d in use by PID %d (%s) [%s]",
+					svc.Port, pid, proc, svc.Name))
+			}
 		}
 	}
 
@@ -190,18 +196,30 @@ func Launch(ws *config.Workspace, newWindow bool, dryRun bool) error {
 	}
 	card.Render(os.Stderr)
 
-	if len(warnings) > 0 {
+	if len(foreignWarnings) > 0 {
 		fmt.Fprintln(os.Stderr)
 		warnCard := ui.NewCard("⚠ Port Conflict Warning")
 		warnCard.BorderColor = ui.Amber
 		warnCard.TitleColor = ui.Amber + ui.Bold
 		warnCard.Width = 86
-		warnCard.AddLine("Active processes detected on required ports:")
-		for _, w := range warnings {
+		warnCard.AddLine("Active processes from other programs or workspaces detected on required ports:")
+		for _, w := range foreignWarnings {
 			warnCard.AddLine(fmt.Sprintf("  %s•%s %s%s%s", ui.Rose, ui.Reset, ui.Slate, w, ui.Reset))
 		}
-		warnCard.AddLine("", fmt.Sprintf("%sTip: Run 'turn off %s' if you wish to clear these ports.%s", ui.Amber, ws.Key, ui.Reset))
+		warnCard.AddLine("", fmt.Sprintf("%sTip: Free these ports or assign new ports via 'turn next-port' before launching.%s", ui.Amber, ui.Reset))
 		warnCard.Render(os.Stderr)
+	} else if len(alreadyActive) > 0 {
+		fmt.Fprintln(os.Stderr)
+		infoCard := ui.NewCard("ℹ Services Already Active")
+		infoCard.BorderColor = ui.Sky
+		infoCard.TitleColor = ui.Sky + ui.Bold
+		infoCard.Width = 86
+		infoCard.AddLine(fmt.Sprintf("Detected %d service(s) already running for this workspace:", len(alreadyActive)))
+		for _, s := range alreadyActive {
+			infoCard.AddLine(fmt.Sprintf("  %s•%s %s%s%s", ui.Mint, ui.Reset, ui.Slate, s, ui.Reset))
+		}
+		infoCard.AddLine("", fmt.Sprintf("%sTip: Run 'turn off %s' first if you wish to cleanly restart them.%s", ui.Slate, ws.Key, ui.Reset))
+		infoCard.Render(os.Stderr)
 	}
 
 	script := BuildAppleScript(validTabs, newWindow)

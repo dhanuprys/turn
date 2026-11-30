@@ -35,17 +35,39 @@ func TestPrintCheck(t *testing.T) {
 	ws := &config.Workspace{Key: "test", Name: "Test Workspace"}
 	statuses := []port.PortStatus{
 		{Port: 8080, Listening: false, Services: []string{"Web"}},
-		{Port: 8081, Listening: true, PID: 1234, ProcessName: "node", Services: []string{"API"}},
+		{Port: 8081, Listening: true, IsSelf: false, PID: 1234, ProcessName: "node", Services: []string{"API"}},
+		{Port: 8082, Listening: true, IsSelf: true, PID: 5678, ProcessName: "go", Services: []string{"Worker"}},
 	}
 
 	PrintCheck(&buf, ws, statuses)
 	out := buf.String()
 
-	if !strings.Contains(out, "Port 8080 FREE") {
-		t.Errorf("expected Port 8080 FREE in output, got %s", out)
+	if !strings.Contains(out, ":8080") || !strings.Contains(out, "FREE") {
+		t.Errorf("expected :8080 FREE in output, got %s", out)
 	}
-	if !strings.Contains(out, "Port 8081 IN USE") {
-		t.Errorf("expected Port 8081 IN USE in output, got %s", out)
+	if !strings.Contains(out, ":8081") || !strings.Contains(out, "CONFLICT") {
+		t.Errorf("expected :8081 CONFLICT in output, got %s", out)
+	}
+	if !strings.Contains(out, ":8082") || !strings.Contains(out, "RUNNING") {
+		t.Errorf("expected :8082 RUNNING in output, got %s", out)
+	}
+}
+
+func TestPrintCheckAllRunning(t *testing.T) {
+	var buf bytes.Buffer
+	ws := &config.Workspace{Key: "running-ws", Name: "Running Workspace"}
+	statuses := []port.PortStatus{
+		{Port: 8080, Listening: true, IsSelf: true, PID: 1234, ProcessName: "node", Services: []string{"Web"}},
+	}
+
+	PrintCheck(&buf, ws, statuses)
+	out := buf.String()
+
+	if !strings.Contains(out, "RUNNING") {
+		t.Errorf("expected RUNNING in output, got %s", out)
+	}
+	if !strings.Contains(out, "running and healthy") {
+		t.Errorf("expected 'running and healthy' summary, got %s", out)
 	}
 }
 

@@ -180,7 +180,8 @@ func runCheck(c *cli.Context, configDirs []string, target string) error {
 		return err
 	}
 
-	statuses := port.ScanWorkspace(ws)
+	allWorkspaces, _ := config.FindConfigs(configDirs...)
+	statuses := port.ScanWorkspace(ws, allWorkspaces...)
 	ui.PrintCheck(os.Stderr, ws, statuses)
 	return nil
 }

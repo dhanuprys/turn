@@ -191,14 +191,18 @@ func PrintCheck(w io.Writer, ws *config.Workspace, statuses []port.PortStatus) {
 	card.Width = 86
 
 	metaLine := fmt.Sprintf("%sWorkspace:%s %s%s%s", Slate, Reset, Amber+Bold, ws.Key, Reset)
-	header := fmt.Sprintf("%s  %-8s  %-24s  %-20s  %-20s%s",
+	header := fmt.Sprintf("%s  %-8s  %-24s  %-22s  %-24s%s",
 		Bold, "PORT", "STATUS", "SERVICE", "PROCESS", Reset)
-	divider := fmt.Sprintf("%s  ────────  ────────────────────────  ────────────────────  ────────────────────%s",
+	divider := fmt.Sprintf("%s  ────────  ────────────────────────  ──────────────────────  ────────────────────────%s",
 		DarkSlate, Reset)
 
 	card.AddLine(metaLine, "", header, divider)
 
-	conflicts := 0
+	runningCount := 0
+	conflictCount := 0
+	collisionCount := 0
+	freeCount := 0
+
 	for _, s := range statuses {
 		svcName := "—"
 		if len(s.Services) > 0 {
@@ -209,31 +213,71 @@ func PrintCheck(w io.Writer, ws *config.Workspace, statuses []port.PortStatus) {
 		var statusCol string
 		var procCol string
 
+		hasCollision := len(s.Collisions) > 0
+		if hasCollision {
+			collisionCount++
+		}
+
 		if s.Listening {
-			conflicts++
-			statusCol = fmt.Sprintf("%s✖ Port %d IN USE%s", Rose+Bold, s.Port, Reset)
-			procCol = fmt.Sprintf("%sPID %d (%s)%s", Red, s.PID, s.ProcessName, Reset)
+			if s.IsSelf {
+				runningCount++
+				if hasCollision {
+					statusCol = fmt.Sprintf("%s● RUNNING%s %s⚠ COLLISION%s", Green+Bold, Reset, Amber+Bold, Reset)
+				} else {
+					statusCol = fmt.Sprintf("%s● RUNNING%s", Green+Bold, Reset)
+				}
+				procCol = fmt.Sprintf("%sPID %d (%s)%s", Mint, s.PID, s.ProcessName, Reset)
+			} else {
+				conflictCount++
+				statusCol = fmt.Sprintf("%s✖ CONFLICT%s", Rose+Bold, Reset)
+				if hasCollision {
+					procCol = fmt.Sprintf("%sPID %d (%s) [%s]%s", Red, s.PID, s.ProcessName, strings.Join(s.Collisions, ","), Reset)
+				} else {
+					procCol = fmt.Sprintf("%sPID %d (%s)%s", Red, s.PID, s.ProcessName, Reset)
+				}
+			}
 		} else {
-			statusCol = fmt.Sprintf("%s✔ Port %d FREE%s", Mint+Bold, s.Port, Reset)
-			procCol = fmt.Sprintf("%s—%s", Dim, Reset)
+			freeCount++
+			if hasCollision {
+				colDesc := s.Collisions[0]
+				if len(s.Collisions) > 1 {
+					colDesc = fmt.Sprintf("%d", len(s.Collisions))
+				}
+				statusCol = fmt.Sprintf("%s⚠ COLLISION (%s)%s", Amber+Bold, colDesc, Reset)
+				procCol = fmt.Sprintf("%s○ FREE%s", Dim, Reset)
+			} else {
+				statusCol = fmt.Sprintf("%s○ FREE%s", Dim, Reset)
+				procCol = fmt.Sprintf("%s—%s", Dim, Reset)
+			}
 		}
 
 		row := fmt.Sprintf("  %s  %s  %s  %s",
 			PadRight(Sky+portStr+Reset, 8),
 			PadRight(statusCol, 24),
-			PadRight(White+svcName+Reset, 20),
-			PadRight(procCol, 20))
+			PadRight(White+svcName+Reset, 22),
+			PadRight(procCol, 24))
 		card.AddLine(row)
 	}
 
 	card.Render(w)
 
-	if conflicts > 0 {
-		fmt.Fprintf(w, "\n  %s⚠ Detected %d active port conflict(s)!%s\n", Rose+Bold, conflicts, Reset)
-		fmt.Fprintf(w, "  %s➜ Run 'turn off %s' to terminate conflicting services.%s\n", Slate, ws.Key, Reset)
+	// Summary messaging based on actual state
+	if conflictCount > 0 {
+		fmt.Fprintf(w, "\n  %s⚠ Detected %d active port conflict(s) occupied by other processes!%s\n", Rose+Bold, conflictCount, Reset)
+		fmt.Fprintf(w, "  %s➜ Inspect or terminate conflicting processes, or assign distinct ports via 'turn next-port'.%s\n", Slate, Reset)
+	} else if runningCount == len(statuses) && len(statuses) > 0 {
+		fmt.Fprintf(w, "\n  %s✔ All %d service(s) are currently running and healthy!%s\n", Green+Bold, runningCount, Reset)
+		fmt.Fprintf(w, "  %s➜ Run 'turn off %s' to stop this workspace.%s\n", Slate, ws.Key, Reset)
+	} else if runningCount > 0 {
+		fmt.Fprintf(w, "\n  %s● %d of %d service(s) currently running (%d stopped, clean).%s\n", Mint+Bold, runningCount, len(statuses), freeCount, Reset)
+		fmt.Fprintf(w, "  %s➜ Run 'turn on %s' to launch remaining services, or 'turn off %s' to stop all.%s\n", Slate, ws.Key, ws.Key, Reset)
 	} else {
 		fmt.Fprintf(w, "\n  %s✔ All %d configured port(s) are clean and ready to launch!%s\n", Mint+Bold, len(statuses), Reset)
 		fmt.Fprintf(w, "  %s➜ Run 'turn on %s' to boot this workspace.%s\n", Slate, ws.Key, Reset)
+	}
+
+	if collisionCount > 0 && conflictCount == 0 {
+		fmt.Fprintf(w, "  %s⚠ Note: %d port(s) collide with other workspace configuration(s). Avoid running them simultaneously.%s\n", Amber, collisionCount, Reset)
 	}
 }
 

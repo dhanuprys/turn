@@ -23,6 +23,8 @@ type PortStatus struct {
 	Listening   bool
 	PID         int
 	ProcessName string
+	IsSelf      bool     // True if the listening process belongs to this workspace
+	Collisions  []string // Other workspaces that configure this same port
 	Workspaces  []string
 	Services    []string
 }
@@ -308,20 +310,140 @@ func GetProcessName(pid int) string {
 	return filepath.Base(raw)
 }
 
+// GetProcessCwd retrieves the current working directory of a PID via lsof.
+func GetProcessCwd(pid int) string {
+	if pid <= 1 {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "lsof", "-a", "-d", "cwd", "-p", strconv.Itoa(pid), "-F", "n")
+	out, err := cmd.Output()
+	if err != nil {
+		return ""
+	}
+	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		if strings.HasPrefix(line, "n") {
+			return filepath.Clean(strings.TrimPrefix(line, "n"))
+		}
+	}
+	return ""
+}
+
+// GetProcessCommPath retrieves the executable path of a PID via ps.
+func GetProcessCommPath(pid int) string {
+	if pid <= 1 {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "ps", "-p", strconv.Itoa(pid), "-o", "comm=")
+	out, err := cmd.Output()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// isDirOrSubdir returns true if target is equal to parent or a subdirectory inside parent.
+func isDirOrSubdir(target, parent string) bool {
+	if target == "" || parent == "" {
+		return false
+	}
+	target = filepath.Clean(target)
+	parent = filepath.Clean(parent)
+
+	// Guard against root or broad system directories
+	if parent == "/" || parent == "/Users" || parent == "/home" || parent == "/tmp" || parent == "/var" {
+		return false
+	}
+
+	if target == parent {
+		return true
+	}
+	rel, err := filepath.Rel(parent, target)
+	if err != nil {
+		return false
+	}
+	return !strings.HasPrefix(rel, "..") && !filepath.IsAbs(rel)
+}
+
+// IsProcessInDirectory checks if a process (or its executable) is located within the target directory.
+func IsProcessInDirectory(pid int, dir string) bool {
+	if pid <= 1 || dir == "" {
+		return false
+	}
+	cleanDir := filepath.Clean(dir)
+
+	// 1. Check CWD via lsof
+	cwd := GetProcessCwd(pid)
+	if cwd != "" && isDirOrSubdir(cwd, cleanDir) {
+		return true
+	}
+
+	// 2. Check binary path via ps
+	comm := GetProcessCommPath(pid)
+	if comm != "" && isDirOrSubdir(filepath.Dir(comm), cleanDir) {
+		return true
+	}
+
+	return false
+}
+
+// IsPortOwnedByService checks if any process in the port's process family
+// is running inside the service directory or workspace directory.
+func IsPortOwnedByService(port int, svcDir string, wsDir string) bool {
+	pids := GetProcessFamily(port)
+	if len(pids) == 0 {
+		pids = GetPortPIDs(port)
+	}
+	for _, pid := range pids {
+		if (svcDir != "" && IsProcessInDirectory(pid, svcDir)) ||
+			(wsDir != "" && IsProcessInDirectory(pid, wsDir)) {
+			return true
+		}
+	}
+	return false
+}
+
 // ScanWorkspace scans all ports associated with a single workspace.
-func ScanWorkspace(ws *config.Workspace) []PortStatus {
+// If allWorkspaces is provided, it detects cross-workspace port collisions.
+// For listening ports, it verifies whether the process belongs to this workspace (IsSelf).
+func ScanWorkspace(ws *config.Workspace, allWorkspaces ...*config.Workspace) []PortStatus {
+	// Build collision map if other workspaces are provided
+	collisions := make(map[int][]string)
+	for _, other := range allWorkspaces {
+		if other.Key == ws.Key {
+			continue
+		}
+		for _, svc := range other.Services {
+			if svc.Port > 0 {
+				collisions[svc.Port] = append(collisions[svc.Port], other.Key)
+			}
+		}
+	}
+
 	var statuses []PortStatus
 	for _, svc := range ws.Services {
 		if svc.Port <= 0 {
 			continue
 		}
 		listening, pid, proc := CheckPort(svc.Port)
+		isSelf := false
+		if listening {
+			isSelf = IsPortOwnedByService(svc.Port, svc.Directory, ws.Directory)
+		}
+
+		otherWs := collisions[svc.Port]
+
 		statuses = append(statuses, PortStatus{
 			Port:        svc.Port,
 			Listening:   listening,
 			PID:         pid,
 			ProcessName: proc,
-			Workspaces:  []string{ws.Key},
+			IsSelf:      isSelf,
+			Collisions:  otherWs,
+			Workspaces:  append([]string{ws.Key}, otherWs...),
 			Services:    []string{svc.Name},
 		})
 	}

@@ -146,3 +146,53 @@ time.sleep(60)
 		t.Errorf("expected supervisor PID %d to be terminated, but still alive", supervisorPID)
 	}
 }
+
+func TestIsDirOrSubdir(t *testing.T) {
+	tests := []struct {
+		target   string
+		parent   string
+		expected bool
+	}{
+		{"/Users/foo/project/sub", "/Users/foo/project", true},
+		{"/Users/foo/project", "/Users/foo/project", true},
+		{"/Users/foo/other", "/Users/foo/project", false},
+		{"/Users/foo/project-extra", "/Users/foo/project", false},
+		{"/", "/Users/foo/project", false},
+		{"/Users/foo/project", "/", false}, // root parent guarded
+		{"/Users/foo/project", "", false},
+		{"", "/Users/foo/project", false},
+	}
+
+	for _, tt := range tests {
+		got := isDirOrSubdir(tt.target, tt.parent)
+		if got != tt.expected {
+			t.Errorf("isDirOrSubdir(%q, %q) = %v; want %v", tt.target, tt.parent, got, tt.expected)
+		}
+	}
+}
+
+func TestScanWorkspaceWithCollisions(t *testing.T) {
+	ws1 := &config.Workspace{
+		Key:  "app1",
+		Name: "App 1",
+		Services: []config.Service{
+			{Name: "Web", Port: 29990},
+		},
+	}
+	ws2 := &config.Workspace{
+		Key:  "app2",
+		Name: "App 2",
+		Services: []config.Service{
+			{Name: "API", Port: 29990}, // collides with app1
+		},
+	}
+
+	statuses := ScanWorkspace(ws1, ws2)
+	if len(statuses) != 1 {
+		t.Fatalf("expected 1 status, got %d", len(statuses))
+	}
+
+	if len(statuses[0].Collisions) != 1 || statuses[0].Collisions[0] != "app2" {
+		t.Errorf("expected collision with app2, got %v", statuses[0].Collisions)
+	}
+}
