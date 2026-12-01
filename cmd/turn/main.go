@@ -189,7 +189,19 @@ func runPorts(c *cli.Context, configDirs []string) error {
 	}
 
 	statuses, conflicts := port.ScanAll(workspaces)
-	ui.PrintPortsTable(os.Stderr, statuses, conflicts, len(workspaces))
+	showOnlyConflicts := c.Bool("conflicts")
+	if showOnlyConflicts {
+		// Filter statuses to only those with cross-workspace conflicts
+		var filtered []port.PortStatus
+		for _, s := range statuses {
+			if len(s.Workspaces) > 1 || s.Duplicate {
+				filtered = append(filtered, s)
+			}
+		}
+		ui.PrintPortsTable(os.Stderr, filtered, conflicts, len(workspaces))
+	} else {
+		ui.PrintPortsTable(os.Stderr, statuses, conflicts, len(workspaces))
+	}
 	return nil
 }
 
@@ -932,6 +944,13 @@ func main() {
 				Usage:   "Display global port allocation map, active listeners, and detect cross-workspace collisions",
 				Description: "Concurrently scans every port configured across all workspace YAML files using TCP loopback probes\n" +
 					"(~15ms total scan time) and identifies listening PIDs and command names.",
+				Flags: []cli.Flag{
+					&cli.BoolFlag{
+						Name:    "conflicts",
+						Aliases: []string{"c"},
+						Usage:   "Show only ports that are in conflict (declared by multiple workspaces)",
+					},
+				},
 				Action: func(c *cli.Context) error {
 					return runPorts(c, getConfigDirs(c))
 				},
