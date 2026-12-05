@@ -10,9 +10,16 @@ Repository: **https://github.com/dhanuprys/turn**
 
 ```text
 /Users/dhanu/DevSpace/activator/
-├── .github/workflows/
-│   ├── test.yml               # CI: go test on macOS + Linux
-│   └── release.yml            # CD: builds darwin/arm64 + darwin/amd64 on v* tags
+├── .github/
+│   ├── dependabot.yml         # Weekly gomod & github-actions updates
+│   ├── pull_request_template.md
+│   └── workflows/
+│       ├── test.yml           # CI: lint + race-enabled tests on macOS + Linux
+│       └── release.yml        # CD: tag/ancestry/test gate + darwin/arm64 & amd64 release
+├── .githooks/
+│   ├── pre-commit             # Blocks personal configs in configs/, checks gofmt & bash -n
+│   └── pre-push               # Validates SemVer tags & runs go vet + go test
+├── Makefile                   # build, lint, test, test-race, check, hooks, release
 ├── bin/
 │   └── turn                   # Compiled Go binary (git-ignored)
 ├── cmd/turn/
@@ -132,15 +139,15 @@ services:
 
 ### Build & Test
 ```bash
-go build -o bin/turn ./cmd/turn
-go test -v ./...
-gofmt -l . && go vet ./...
+make hooks        # Enable .githooks/ (pre-commit + pre-push)
+make check        # Run lint (gofmt, go mod verify, go vet, bash -n) + test-race + build
 ```
 
 ### Release
 ```bash
-git tag v1.0.1 && git push origin v1.0.1
+make release VERSION=v1.0.1
 ```
+Verifies clean synced `main`, passes `lint` + `test-race`, creates an annotated `v*` tag, and triggers `.github/workflows/release.yml` (which injects `updater.CurrentVersion` via `-ldflags`, verifies checksums and `--version`, and publishes macOS `arm64`/`amd64` assets).
 
 ### Codebase Memory (CBM)
 - **Project name**: `Users-dhanu-DevSpace-activator`

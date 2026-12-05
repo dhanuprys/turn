@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# 1. Prevent accidental staging of personal workspace YAMLs under configs/
+staged_personal="$(git diff --cached --name-only --diff-filter=ACMR | grep -E '^configs/.*\.ya?ml$' | grep -v '^configs/examples/' || true)"
+if [ -n "$staged_personal" ]; then
+    echo "✖ Refusing commit: personal config files under configs/ must not be committed:"
+    echo "$staged_personal"
+    exit 1
+fi
+
+# 2. Check gofmt on staged Go files
+staged_go="$(git diff --cached --name-only --diff-filter=ACMR | grep '\.go$' || true)"
+if [ -n "$staged_go" ]; then
+    unformatted="$(echo "$staged_go" | xargs gofmt -l)"
+    if [ -n "$unformatted" ]; then
+        echo "✖ Refusing commit: unformatted Go files detected. Run 'gofmt -w .' first:"
+        echo "$unformatted"
+        exit 1
+    fi
+fi
+
+# 3. Validate shell syntax if turn.sh is staged
+if git diff --cached --name-only --diff-filter=ACMR | grep -qx 'turn.sh'; then
+    bash -n turn.sh
+fi

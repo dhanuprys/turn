@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Skip verification on branch/tag deletion
+has_ref_update=0
+while read -r local_ref local_sha remote_ref remote_sha; do
+    if [ "$local_sha" = "0000000000000000000000000000000000000000" ]; then
+        continue
+    fi
+    has_ref_update=1
+
+    # Validate release tags before pushing
+    if [[ "$remote_ref" == refs/tags/v* ]]; then
+        tag_name="${remote_ref#refs/tags/}"
+        if ! echo "$tag_name" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
+            echo "✖ Refusing push: tag '$tag_name' does not match SemVer (vX.Y.Z)."
+            exit 1
+        fi
+        if ! git merge-base --is-ancestor "$local_sha" main 2>/dev/null; then
+            echo "✖ Refusing push: tag '$tag_name' is not reachable from local 'main'."
+            exit 1
+        fi
+    fi
+done
+
+if [ "$has_ref_update" -eq 0 ]; then
+    exit 0
+fi
+
+unformatted="$(gofmt -l .)"
+if [ -n "$unformatted" ]; then
+    echo "✖ Refusing push: unformatted Go files detected:"
+    echo "$unformatted"
+    exit 1
+fi
+
+echo "► Running go vet & go test before push..."
+go vet ./...
+go test ./...

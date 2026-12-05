@@ -21,8 +21,8 @@ import (
 	"activator/internal/ui"
 )
 
-// CurrentVersion is the baked-in version of Turn.
-const CurrentVersion = "1.0.0"
+// CurrentVersion is the baked-in version of Turn (overridden via -ldflags at release build time).
+var CurrentVersion = "1.0.0"
 
 // GitHubRepo is the upstream repository.
 const GitHubRepo = "dhanuprys/turn"

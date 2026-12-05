@@ -1100,7 +1100,7 @@ func buildApp() *cli.App {
 	var app *cli.App
 	app = &cli.App{
 		Name:    "turn",
-		Version: "1.0.0",
+		Version: updater.CurrentVersion,
 		Usage:   "High-performance macOS workspace launcher, development orchestrator & port manager",
 		Description: "Turn orchestrates multi-service local development stacks across tabbed macOS Terminal sessions,\n" +
 			"audits network ports concurrently, prevents address collisions, and provides deterministic\n" +

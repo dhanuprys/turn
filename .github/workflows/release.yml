@@ -8,8 +8,55 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
+  verify:
+    name: Verify Tag & Run Tests
+    runs-on: macos-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Validate SemVer Tag & Branch Ancestry
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if ! echo "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
+            echo "Invalid release tag '$TAG'. Expected vX.Y.Z (optional -prerelease)."
+            exit 1
+          fi
+          git fetch origin main --quiet
+          if ! git merge-base --is-ancestor HEAD origin/main; then
+            echo "Tag '$TAG' is not an ancestor of origin/main. Refusing to release unmerged commit."
+            exit 1
+          fi
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Check Formatting & Vet
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "Unformatted files:"
+            echo "$unformatted"
+            exit 1
+          fi
+          go vet ./...
+
+      - name: Run Full Test Suite
+        run: go test -race -v ./...
+
   release:
+    name: Build & Publish macOS Binaries
+    needs: verify
     runs-on: macos-latest
     steps:
       - name: Checkout Code
@@ -18,24 +65,42 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: '1.24'
+          go-version-file: go.mod
           cache: true
 
       - name: Build Binaries
         run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          LDFLAGS="-s -w -X activator/internal/updater.CurrentVersion=${VERSION}"
           mkdir -p dist
-          # Build Apple Silicon binary (darwin/arm64)
-          GOOS=darwin GOARCH=arm64 go build -ldflags="-s -w" -o dist/turn-darwin-arm64 ./cmd/turn
-          # Build Intel Mac binary (darwin/amd64)
-          GOOS=darwin GOARCH=amd64 go build -ldflags="-s -w" -o dist/turn-darwin-amd64 ./cmd/turn
-          # Generate SHA-256 checksums
-          cd dist && shasum -a 256 turn-darwin-arm64 turn-darwin-amd64 > checksums.txt
 
-      - name: Create Release
+          CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags="$LDFLAGS" -o dist/turn-darwin-arm64 ./cmd/turn
+          CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -trimpath -ldflags="$LDFLAGS" -o dist/turn-darwin-amd64 ./cmd/turn
+
+          (cd dist && shasum -a 256 turn-darwin-arm64 turn-darwin-amd64 > checksums.txt)
+
+      - name: Verify Artifacts & Baked Version
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          (cd dist && shasum -a 256 -c checksums.txt)
+          file dist/turn-darwin-arm64 dist/turn-darwin-amd64
+
+          case "$(uname -m)" in
+            arm64|aarch64) NATIVE="darwin-arm64" ;;
+            x86_64)        NATIVE="darwin-amd64" ;;
+            *)             echo "Unsupported arch"; exit 1 ;;
+          esac
+
+          OUT="$(./dist/turn-${NATIVE} --version)"
+          echo "Built binary reports: $OUT"
+          echo "$OUT" | grep -Fq "$VERSION"
+
+      - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           files: |
             dist/turn-darwin-arm64
             dist/turn-darwin-amd64
             dist/checksums.txt
+          prerelease: ${{ contains(github.ref_name, '-') }}
           generate_release_notes: true
