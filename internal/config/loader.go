@@ -200,5 +200,7 @@ func loadWorkspaceFile(filePath string, key string) (*Workspace, error) {
 		}
 	}
 
+	ws.TotalServices = len(ws.Services)
+
 	return &ws, nil
 }

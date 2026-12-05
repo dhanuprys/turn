@@ -170,3 +170,69 @@ func TestPrintStopWithSkipped(t *testing.T) {
 		t.Errorf("expected --force tip in output, got %s", out)
 	}
 }
+
+func TestPrintCheckPortless(t *testing.T) {
+	var buf bytes.Buffer
+	ws := &config.Workspace{Key: "aquafish", Name: "Aquafish", TotalServices: 6, Services: []config.Service{{Name: "AquaFish Worker"}}}
+	statuses := []port.PortStatus{
+		{Port: 0, Listening: false, Services: []string{"AquaFish Worker"}},
+	}
+
+	PrintCheck(&buf, ws, statuses)
+	out := buf.String()
+
+	if !strings.Contains(out, "STOPPED") || !strings.Contains(out, "no port") {
+		t.Errorf("expected STOPPED / no port for portless service, got %s", out)
+	}
+	if !strings.Contains(out, "1 of 6 service(s)") {
+		t.Errorf("expected filter count in header, got %s", out)
+	}
+	if !strings.Contains(out, "portless service(s)") {
+		t.Errorf("expected portless summary message, got %s", out)
+	}
+}
+
+func TestPrintCheckAndPortsWithRestricted(t *testing.T) {
+	var checkBuf bytes.Buffer
+	ws := &config.Workspace{Key: "billing", Name: "Billing"}
+	statuses := []port.PortStatus{
+		{Port: 20100, Listening: false, Restricted: true, RestrictedBy: "Legacy Billing App", Services: []string{"API"}},
+	}
+	PrintCheck(&checkBuf, ws, statuses)
+	checkOut := checkBuf.String()
+	if !strings.Contains(checkOut, "RESTRICTED") || !strings.Contains(checkOut, "Legacy Billing App") {
+		t.Errorf("expected RESTRICTED and Legacy Billing App in PrintCheck, got %s", checkOut)
+	}
+	if !strings.Contains(checkOut, "settings.yaml") {
+		t.Errorf("expected settings.yaml note in PrintCheck, got %s", checkOut)
+	}
+
+	var portsBuf bytes.Buffer
+	ports := []port.PortStatus{
+		{
+			Port:         20100,
+			Listening:    false,
+			Restricted:   true,
+			RestrictedBy: "Legacy Billing App",
+			Workspaces:   []string{"billing"},
+			Services:     []string{"API"},
+		},
+		{
+			Port:         20150,
+			Listening:    false,
+			Restricted:   true,
+			RestrictedBy: "External Service",
+		},
+	}
+	conflicts := []port.Conflict{
+		{Port: 20100, Workspaces: []string{"billing", "restricted"}, Services: []string{"API", "Legacy Billing App"}},
+	}
+	PrintPortsTable(&portsBuf, ports, conflicts, 1)
+	portsOut := portsBuf.String()
+	if !strings.Contains(portsOut, "COLLISION (2)") {
+		t.Errorf("expected COLLISION (2) for workspace+restricted port, got %s", portsOut)
+	}
+	if !strings.Contains(portsOut, "RESTRICTED") || !strings.Contains(portsOut, "[restricted]") {
+		t.Errorf("expected RESTRICTED and [restricted] in PrintPortsTable, got %s", portsOut)
+	}
+}

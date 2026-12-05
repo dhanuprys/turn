@@ -251,3 +251,116 @@ func TestIsDirOrSubdirHomeGuard(t *testing.T) {
 		t.Errorf("expected isDirOrSubdir(target, home) to be false (broad parent guarded), got true")
 	}
 }
+
+func TestServiceCommandSpecAndArgs(t *testing.T) {
+	bin, tokens := serviceCommandSpec("SERVER_PORT=20221 go tool air")
+	if bin != "air" || len(tokens) != 0 {
+		t.Fatalf("got (%q, %v); want (air, [])", bin, tokens)
+	}
+
+	bin, tokens = serviceCommandSpec("php artisan queue:work")
+	if bin != "php" || len(tokens) != 2 || tokens[0] != "artisan" || tokens[1] != "queue:work" {
+		t.Fatalf("got (%q, %v); want (php, [artisan queue:work])", bin, tokens)
+	}
+
+	if !matchesServiceArgs("php artisan queue:work", bin, tokens) {
+		t.Errorf("expected php artisan queue:work to match")
+	}
+	if matchesServiceArgs("php artisan serve --port=20271", bin, tokens) {
+		t.Errorf("did not expect php artisan serve to match queue:work")
+	}
+	if matchesServiceArgs("php artisan reverb:start --port=20273", bin, tokens) {
+		t.Errorf("did not expect php artisan reverb:start to match queue:work")
+	}
+}
+
+func TestFindServicePIDsSharedDirectory(t *testing.T) {
+	sharedDir := t.TempDir()
+
+	// Spawn two python3 workers in the exact same directory with distinct args.
+	cmdA := exec.Command("python3", "-c", "import time; 'worker_alpha'; time.sleep(30)")
+	cmdA.Dir = sharedDir
+	if err := cmdA.Start(); err != nil {
+		t.Skipf("skipping test: python3 not available: %v", err)
+	}
+	defer func() { _ = cmdA.Process.Kill() }()
+
+	cmdB := exec.Command("python3", "-c", "import time; 'worker_beta'; time.sleep(30)")
+	cmdB.Dir = sharedDir
+	if err := cmdB.Start(); err != nil {
+		t.Fatalf("failed to start cmdB: %v", err)
+	}
+	defer func() { _ = cmdB.Process.Kill() }()
+
+	time.Sleep(150 * time.Millisecond)
+
+	snap := NewSnapshot()
+	svcAlpha := config.Service{
+		Name:      "Worker Alpha",
+		Directory: sharedDir,
+		Command:   "python3 -c import time; 'worker_alpha'; time.sleep(30)",
+	}
+	pids := snap.FindServicePIDs(svcAlpha, sharedDir)
+
+	foundAlpha := false
+	foundBeta := false
+	for _, p := range pids {
+		if p == cmdA.Process.Pid {
+			foundAlpha = true
+		}
+		if p == cmdB.Process.Pid {
+			foundBeta = true
+		}
+	}
+	if !foundAlpha {
+		t.Errorf("expected to find Worker Alpha PID %d in %v", cmdA.Process.Pid, pids)
+	}
+	if foundBeta {
+		t.Errorf("should NOT match sibling Worker Beta PID %d in shared dir", cmdB.Process.Pid)
+	}
+}
+
+func TestScanWorkspaceAndAllWithRestricted(t *testing.T) {
+	ws := &config.Workspace{
+		Key:  "billing",
+		Name: "Billing",
+		Services: []config.Service{
+			{Name: "API", Port: 29992},
+			{Name: "UI", Port: 29993},
+		},
+	}
+	restricted := map[int]string{
+		29992: "Legacy Billing App",
+		29994: "Unregistered Cron",
+	}
+
+	wsStatuses := ScanWorkspaceWithRestricted(ws, restricted)
+	if len(wsStatuses) != 2 {
+		t.Fatalf("expected 2 workspace statuses, got %d", len(wsStatuses))
+	}
+	if !wsStatuses[0].Restricted || wsStatuses[0].RestrictedBy != "Legacy Billing App" {
+		t.Errorf("expected port 29992 restricted by 'Legacy Billing App', got %+v", wsStatuses[0])
+	}
+	if wsStatuses[1].Restricted {
+		t.Errorf("did not expect port 29993 to be restricted, got %+v", wsStatuses[1])
+	}
+
+	allStatuses, conflicts := ScanAllWithRestricted([]*config.Workspace{ws}, restricted)
+	if len(allStatuses) != 3 {
+		t.Fatalf("expected 3 ports in global scan (29992, 29993, 29994), got %d", len(allStatuses))
+	}
+	if len(conflicts) != 1 || conflicts[0].Port != 29992 {
+		t.Fatalf("expected 1 conflict on port 29992, got %+v", conflicts)
+	}
+
+	var port29994 *PortStatus
+	for i := range allStatuses {
+		if allStatuses[i].Port == 29994 {
+			port29994 = &allStatuses[i]
+			break
+		}
+	}
+	if port29994 == nil || !port29994.Restricted || port29994.RestrictedBy != "Unregistered Cron" || len(port29994.Workspaces) != 0 {
+		t.Errorf("unexpected unclaimed restricted port status: %+v", port29994)
+	}
+}

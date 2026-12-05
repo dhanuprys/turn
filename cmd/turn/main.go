@@ -133,9 +133,92 @@ func getConfigDirs(c *cli.Context) []string {
 	return resolveConfigDirs(dir)
 }
 
-func runOn(c *cli.Context, configDirs []string, target string) error {
+func parseWorkspaceAndServices(c *cli.Context, initialTarget string, skipRootVerb bool) (string, []string, error) {
+	target := initialTarget
+	var services []string
+
+	// Include values already parsed by urfave/cli before any positional args.
+	services = append(services, c.StringSlice("service")...)
+	for _, ctx := range c.Lineage() {
+		if ctx == c {
+			continue
+		}
+		services = append(services, ctx.StringSlice("service")...)
+	}
+
+	args := c.Args().Slice()
+	endOfFlags := false
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+
+		if endOfFlags {
+			if skipRootVerb && target == "" && (arg == "on" || arg == "boot" || arg == "start" || arg == "up") {
+				skipRootVerb = false
+				continue
+			}
+			if target == "" {
+				target = arg
+			} else {
+				services = append(services, arg)
+			}
+			continue
+		}
+
+		switch {
+		case arg == "--":
+			endOfFlags = true
+		case arg == "--service" || arg == "-s" || arg == "--only" || arg == "-o":
+			if i+1 >= len(args) {
+				return "", nil, fmt.Errorf("flag %s requires a service name", arg)
+			}
+			services = append(services, args[i+1])
+			i++
+		case strings.HasPrefix(arg, "--service="):
+			services = append(services, strings.TrimPrefix(arg, "--service="))
+		case strings.HasPrefix(arg, "-s="):
+			services = append(services, strings.TrimPrefix(arg, "-s="))
+		case strings.HasPrefix(arg, "--only="):
+			services = append(services, strings.TrimPrefix(arg, "--only="))
+		case strings.HasPrefix(arg, "-o="):
+			services = append(services, strings.TrimPrefix(arg, "-o="))
+		case arg == "--config-dir" || arg == "--check" || arg == "-c" || arg == "--stop":
+			if i+1 >= len(args) {
+				return "", nil, fmt.Errorf("flag %s requires a value", arg)
+			}
+			i++
+		case strings.HasPrefix(arg, "--config-dir="),
+			strings.HasPrefix(arg, "--check="),
+			strings.HasPrefix(arg, "--stop="):
+			// Already consumed by getConfigDirs / flags
+		case arg == "--new-window" || arg == "-w" || arg == "--dry-run" ||
+			arg == "--skip-active" || arg == "--force" || arg == "-f" ||
+			arg == "--help" || arg == "-h":
+			// Known boolean flags handled by getFlagBool
+		case strings.HasPrefix(arg, "-"):
+			return "", nil, fmt.Errorf("unknown flag: %s", arg)
+		default:
+			if skipRootVerb && target == "" && (arg == "on" || arg == "boot" || arg == "start" || arg == "up") {
+				skipRootVerb = false
+				continue
+			}
+			if target == "" {
+				target = arg
+			} else {
+				services = append(services, arg)
+			}
+		}
+	}
+
+	return target, services, nil
+}
+
+func runOn(c *cli.Context, configDirs []string, initialTarget string, skipRootVerb bool) error {
+	target, serviceSelectors, err := parseWorkspaceAndServices(c, initialTarget, skipRootVerb)
+	if err != nil {
+		return err
+	}
 	if target == "" {
-		return fmt.Errorf("no workspace specified. Usage: turn on <workspace>\nRun 'turn list' to see available workspaces")
+		return fmt.Errorf("no workspace specified. Usage: turn on <workspace> [service...]\nRun 'turn list' to see available workspaces")
 	}
 
 	ws, err := config.FindWorkspace(target, configDirs...)
@@ -143,28 +226,51 @@ func runOn(c *cli.Context, configDirs []string, target string) error {
 		return err
 	}
 
-	newWindow := getFlagBool(c, "new-window", "w")
-	dryRun := getFlagBool(c, "dry-run")
+	ws, err = config.FilterServices(ws, serviceSelectors)
+	if err != nil {
+		return err
+	}
+
+	settings, err := config.LoadSettings(configDirs...)
+	if err != nil {
+		return err
+	}
+
+	opts := launcher.LaunchOptions{
+		NewWindow:       getFlagBool(c, "new-window", "w"),
+		DryRun:          getFlagBool(c, "dry-run"),
+		SkipActive:      getFlagBool(c, "skip-active"),
+		RestrictedPorts: settings.GetRestrictedPorts(),
+	}
 	allWorkspaces, _ := config.FindConfigs(configDirs...)
 
-	if err := launcher.Launch(ws, allWorkspaces, newWindow, dryRun); err != nil {
+	if err := launcher.Launch(ws, allWorkspaces, opts); err != nil {
 		return err
 	}
 
 	// Output workspace target directory to stdout for shell wrapper redirection
-	if !dryRun && ws.Directory != "" {
+	if !opts.DryRun && ws.Directory != "" {
 		fmt.Println(ws.Directory)
 	}
 
 	return nil
 }
 
-func runOff(c *cli.Context, configDirs []string, target string) error {
+func runOff(c *cli.Context, configDirs []string, initialTarget string) error {
+	target, serviceSelectors, err := parseWorkspaceAndServices(c, initialTarget, false)
+	if err != nil {
+		return err
+	}
 	if target == "" {
-		return fmt.Errorf("no workspace specified. Usage: turn off <workspace>\nRun 'turn list' to see available workspaces")
+		return fmt.Errorf("no workspace specified. Usage: turn off <workspace> [service...]\nRun 'turn list' to see available workspaces")
 	}
 
 	ws, err := config.FindWorkspace(target, configDirs...)
+	if err != nil {
+		return err
+	}
+
+	ws, err = config.FilterServices(ws, serviceSelectors)
 	if err != nil {
 		return err
 	}
@@ -188,13 +294,18 @@ func runPorts(c *cli.Context, configDirs []string) error {
 		return fmt.Errorf("no workspace configs found in %v", configDirs)
 	}
 
-	statuses, conflicts := port.ScanAll(workspaces)
+	settings, err := config.LoadSettings(configDirs...)
+	if err != nil {
+		return err
+	}
+
+	statuses, conflicts := port.ScanAllWithRestricted(workspaces, settings.GetRestrictedPorts())
 	showOnlyConflicts := c.Bool("conflicts")
 	if showOnlyConflicts {
-		// Filter statuses to only those with cross-workspace conflicts
+		// Filter statuses to only those with cross-workspace, duplicate, or restricted conflicts
 		var filtered []port.PortStatus
 		for _, s := range statuses {
-			if len(s.Workspaces) > 1 || s.Duplicate {
+			if len(s.Workspaces) > 1 || s.Duplicate || (s.Restricted && len(s.Workspaces) > 0) {
 				filtered = append(filtered, s)
 			}
 		}
@@ -205,9 +316,13 @@ func runPorts(c *cli.Context, configDirs []string) error {
 	return nil
 }
 
-func runCheck(c *cli.Context, configDirs []string, target string) error {
+func runCheck(c *cli.Context, configDirs []string, initialTarget string) error {
+	target, serviceSelectors, err := parseWorkspaceAndServices(c, initialTarget, false)
+	if err != nil {
+		return err
+	}
 	if target == "" {
-		return fmt.Errorf("no workspace specified. Usage: turn check <workspace>\nRun 'turn list' to see available workspaces")
+		return fmt.Errorf("no workspace specified. Usage: turn check <workspace> [service...]\nRun 'turn list' to see available workspaces")
 	}
 
 	ws, err := config.FindWorkspace(target, configDirs...)
@@ -215,13 +330,34 @@ func runCheck(c *cli.Context, configDirs []string, target string) error {
 		return err
 	}
 
+	ws, err = config.FilterServices(ws, serviceSelectors)
+	if err != nil {
+		return err
+	}
+
+	settings, err := config.LoadSettings(configDirs...)
+	if err != nil {
+		return err
+	}
+
 	allWorkspaces, _ := config.FindConfigs(configDirs...)
-	statuses := port.ScanWorkspace(ws, allWorkspaces...)
+	statuses := port.ScanWorkspaceWithRestricted(ws, settings.GetRestrictedPorts(), allWorkspaces...)
 	ui.PrintCheck(os.Stderr, ws, statuses)
 	return nil
 }
 
 func runList(c *cli.Context, configDirs []string) error {
+	if svcWs := c.String("services"); svcWs != "" {
+		ws, err := config.FindWorkspace(svcWs, configDirs...)
+		if err != nil {
+			return err
+		}
+		for _, svc := range ws.Services {
+			fmt.Println(config.ServiceIdentifier(svc))
+		}
+		return nil
+	}
+
 	workspaces, err := config.FindConfigs(configDirs...)
 	if err != nil {
 		return err
@@ -590,6 +726,15 @@ func runConfig() error {
 	if err := os.MkdirAll(projectsDir, 0755); err != nil {
 		return fmt.Errorf("failed to create projects directory %s: %w", projectsDir, err)
 	}
+	settingsYaml := filepath.Join(userDir, "settings.yaml")
+	settingsYml := filepath.Join(userDir, "settings.yml")
+	if _, err1 := os.Stat(settingsYaml); os.IsNotExist(err1) {
+		if _, err2 := os.Stat(settingsYml); os.IsNotExist(err2) {
+			if err := os.WriteFile(settingsYaml, []byte(config.DefaultSettingsTemplate()), 0644); err != nil {
+				return fmt.Errorf("failed to create starter settings.yaml: %w", err)
+			}
+		}
+	}
 	fmt.Fprintf(os.Stderr, "  %s► Opening %s with %s...%s\n", ui.Cyan, userDir, editor, ui.Reset)
 	cmd := exec.Command(editor, userDir)
 	cmd.Stdout = os.Stdout
@@ -723,7 +868,7 @@ boot-config() {
 # Zsh auto-completion
 if [ -n "$ZSH_VERSION" ]; then
     _turn_completion() {
-        local -a workspaces subcommands
+        local -a workspaces subcommands services
         workspaces=(${(f)"$(turn list --raw 2>/dev/null)"})
 
         subcommands=(
@@ -745,24 +890,53 @@ if [ -n "$ZSH_VERSION" ]; then
             'uninstall:Uninstall Turn, clean shell profiles, and remove binaries'
             '-w:Open in dedicated new Terminal window'
             '--new-window:Open in dedicated new Terminal window'
+            '--service:Run or target only specific service(s) by name, ID, dir, or port'
+            '--only:Alias for --service'
+            '--skip-active:Skip launching services that are already running'
             '--dry-run:Preview AppleScript commands without executing'
             '-h:Display help'
             '--help:Display help'
         )
 
-        _arguments -s \
-            '1:subcommand or workspace:->args' \
-            '2:workspace:->workspaces' && return 0
+        if (( CURRENT == 2 )); then
+            _describe -t subcommands 'commands' subcommands
+            _describe -t workspaces 'available workspaces' workspaces
+            return 0
+        fi
 
-        case "$state" in
-            args)
-                _describe -t subcommands 'commands' subcommands
-                _describe -t workspaces 'available workspaces' workspaces
-                ;;
-            workspaces)
-                _describe -t workspaces 'available workspaces' workspaces
-                ;;
-        esac
+        local cmd="${words[2]}"
+        if (( CURRENT == 3 )); then
+            case "$cmd" in
+                on|boot|start|up|off|stop|down|check|-c|--check|show|inspect|cat|info|view|snippet|prompt)
+                    _describe -t workspaces 'available workspaces' workspaces
+                    return 0
+                    ;;
+                *)
+                    services=(${(f)"$(turn list --services "$cmd" --raw 2>/dev/null)"})
+                    if (( ${#services} > 0 )); then
+                        _describe -t services 'services' services
+                        return 0
+                    fi
+                    ;;
+            esac
+        elif (( CURRENT >= 4 )); then
+            local ws=""
+            case "$cmd" in
+                on|boot|start|up|off|stop|down|check|-c|--check)
+                    ws="${words[3]}"
+                    ;;
+                *)
+                    ws="$cmd"
+                    ;;
+            esac
+            if [ -n "$ws" ]; then
+                services=(${(f)"$(turn list --services "$ws" --raw 2>/dev/null)"})
+                if (( ${#services} > 0 )); then
+                    _describe -t services 'services' services
+                    return 0
+                fi
+            fi
+        fi
     }
 
     if (( $+functions[compdef] )); then
@@ -773,17 +947,18 @@ fi
 # Bash auto-completion
 if [ -n "$BASH_VERSION" ]; then
     _turn_bash_completion() {
-        local cur prev
+        local cur prev cmd
         cur="${COMP_WORDS[COMP_CWORD]}"
         prev="${COMP_WORDS[COMP_CWORD-1]}"
-        local subcommands="on off ports status check show inspect list next-port snippet prompt example examples config update uninstall init --help --new-window -w --dry-run"
+        cmd="${COMP_WORDS[1]}"
+        local subcommands="on off ports status check show inspect list next-port snippet prompt example examples config update uninstall init --help --new-window -w --service --only -o --skip-active --dry-run"
         if [ "$COMP_CWORD" -eq 1 ]; then
             local workspaces
             workspaces="$(turn list --raw 2>/dev/null)"
             COMPREPLY=($(compgen -W "${subcommands} ${workspaces}" -- "$cur"))
         elif [ "$COMP_CWORD" -eq 2 ]; then
             case "$prev" in
-                on|off|check|show|inspect|cat|info|view|snippet|prompt)
+                on|boot|start|up|off|stop|down|check|show|inspect|cat|info|view|snippet|prompt)
                     local workspaces
                     workspaces="$(turn list --raw 2>/dev/null)"
                     COMPREPLY=($(compgen -W "${workspaces}" -- "$cur"))
@@ -791,7 +966,29 @@ if [ -n "$BASH_VERSION" ]; then
                 example|examples)
                     COMPREPLY=($(compgen -W "fullstack microservices" -- "$cur"))
                     ;;
+                *)
+                    local services
+                    services="$(turn list --services "$prev" --raw 2>/dev/null)"
+                    if [ -n "$services" ]; then
+                        COMPREPLY=($(compgen -W "${services} --service --only --skip-active --dry-run -w" -- "$cur"))
+                    fi
+                    ;;
             esac
+        else
+            local ws=""
+            case "$cmd" in
+                on|boot|start|up|off|stop|down|check)
+                    ws="${COMP_WORDS[2]}"
+                    ;;
+                *)
+                    ws="$cmd"
+                    ;;
+            esac
+            if [ -n "$ws" ]; then
+                local services
+                services="$(turn list --services "$ws" --raw 2>/dev/null)"
+                COMPREPLY=($(compgen -W "${services} --service --only --skip-active --dry-run -w" -- "$cur"))
+            fi
         fi
     }
     complete -F _turn_bash_completion turn boot activator 2>/dev/null || true
@@ -808,8 +1005,8 @@ func main() {
 ╰────────────────────────────────────────────────────────────────────────╯%s
 
 %sUSAGE%s
-  turn on <workspace> [flags]        Boot workspace in Terminal tabs
-  turn off <workspace>               Gracefully stop services
+  turn on <workspace> [service...] [flags]   Boot all or selected services
+  turn off <workspace> [service...] [flags]  Gracefully stop services
   turn <command> [arguments...]
 
 %sCORE COMMANDS%s
@@ -829,6 +1026,7 @@ func main() {
 
 %sGLOBAL FLAGS%s
   -w, --new-window        Launch tabs in a dedicated new Terminal window
+  --service, --only       Run or target only specific service(s) (repeatable/comma-separated)
   --dry-run               Preview AppleScript commands without launching
   --config-dir <dir>      Override workspace configuration directory
   -v, --version           Print Turn version
@@ -872,6 +1070,15 @@ func main() {
 				Aliases: []string{"w"},
 				Usage:   "Launch workspace services in a dedicated new macOS Terminal window",
 			},
+			&cli.StringSliceFlag{
+				Name:    "service",
+				Aliases: []string{"only", "o"},
+				Usage:   "Run or target only specific service(s) by name, ID, directory, or port",
+			},
+			&cli.BoolFlag{
+				Name:  "skip-active",
+				Usage: "Skip launching services that are already running for this workspace",
+			},
 			&cli.BoolFlag{
 				Name:  "dry-run",
 				Usage: "Preview generated AppleScript commands and paths without executing",
@@ -902,14 +1109,28 @@ func main() {
 				Name:      "on",
 				Aliases:   []string{"boot", "start", "up"},
 				Usage:     "Boot workspace services in macOS Terminal tabs and cd shell to project root",
-				ArgsUsage: "<workspace>",
+				ArgsUsage: "<workspace> [service...]",
 				Description: "Loads the workspace profile from ~/.config/turn/projects/<workspace>.yaml, checks for port conflicts,\n" +
-					"and spawns each service in a dedicated Terminal.app tab in a single fast AppleScript batch.",
+					"and spawns all services (or only selected ones) in dedicated Terminal.app tabs in a single batch.",
 				Flags: []cli.Flag{
+					&cli.StringFlag{
+						Name:    "config-dir",
+						Usage:   "Directory containing workspace YAML configs (default: ~/.config/turn/projects)",
+						EnvVars: []string{"TURN_CONFIG_DIR", "ACTIVATOR_CONFIG_DIR"},
+					},
 					&cli.BoolFlag{
 						Name:    "new-window",
 						Aliases: []string{"w"},
 						Usage:   "Launch tabs in a dedicated new Terminal window",
+					},
+					&cli.StringSliceFlag{
+						Name:    "service",
+						Aliases: []string{"s", "only", "o"},
+						Usage:   "Launch only specific service(s) by name, ID, directory, or port (repeatable or comma-separated)",
+					},
+					&cli.BoolFlag{
+						Name:  "skip-active",
+						Usage: "Skip launching services that are already running for this workspace",
 					},
 					&cli.BoolFlag{
 						Name:  "dry-run",
@@ -917,17 +1138,27 @@ func main() {
 					},
 				},
 				Action: func(c *cli.Context) error {
-					return runOn(c, getConfigDirs(c), getFirstTarget(c))
+					return runOn(c, getConfigDirs(c), "", false)
 				},
 			},
 			{
 				Name:      "off",
 				Aliases:   []string{"stop", "down"},
-				Usage:     "Gracefully terminate all running services listening on workspace ports",
-				ArgsUsage: "<workspace>",
+				Usage:     "Gracefully terminate running services listening on workspace ports",
+				ArgsUsage: "<workspace> [service...]",
 				Description: "Finds all active process listeners bound to ports declared in the workspace configuration\n" +
 					"and sends SIGTERM (with SIGKILL escalation). Foreign processes are skipped unless --force is given.",
 				Flags: []cli.Flag{
+					&cli.StringFlag{
+						Name:    "config-dir",
+						Usage:   "Directory containing workspace YAML configs (default: ~/.config/turn/projects)",
+						EnvVars: []string{"TURN_CONFIG_DIR", "ACTIVATOR_CONFIG_DIR"},
+					},
+					&cli.StringSliceFlag{
+						Name:    "service",
+						Aliases: []string{"s", "only", "o"},
+						Usage:   "Stop only specific service(s) by name, ID, directory, or port (repeatable or comma-separated)",
+					},
 					&cli.BoolFlag{
 						Name:    "force",
 						Aliases: []string{"f"},
@@ -935,7 +1166,7 @@ func main() {
 					},
 				},
 				Action: func(c *cli.Context) error {
-					return runOff(c, getConfigDirs(c), getFirstTarget(c))
+					return runOff(c, getConfigDirs(c), "")
 				},
 			},
 			{
@@ -945,6 +1176,11 @@ func main() {
 				Description: "Concurrently scans every port configured across all workspace YAML files using TCP loopback probes\n" +
 					"(~15ms total scan time) and identifies listening PIDs and command names.",
 				Flags: []cli.Flag{
+					&cli.StringFlag{
+						Name:    "config-dir",
+						Usage:   "Directory containing workspace YAML configs (default: ~/.config/turn/projects)",
+						EnvVars: []string{"TURN_CONFIG_DIR", "ACTIVATOR_CONFIG_DIR"},
+					},
 					&cli.BoolFlag{
 						Name:    "conflicts",
 						Aliases: []string{"c"},
@@ -959,10 +1195,22 @@ func main() {
 				Name:        "check",
 				Aliases:     []string{"-c", "--check"},
 				Usage:       "Audit port availability and detect process conflicts for a specific workspace",
-				ArgsUsage:   "<workspace>",
-				Description: "Verifies whether each service port in the target workspace is free or already bound by an active process.",
+				ArgsUsage:   "<workspace> [service...]",
+				Description: "Verifies whether each service port in the target workspace (or selected services) is free or already bound by an active process.",
+				Flags: []cli.Flag{
+					&cli.StringFlag{
+						Name:    "config-dir",
+						Usage:   "Directory containing workspace YAML configs (default: ~/.config/turn/projects)",
+						EnvVars: []string{"TURN_CONFIG_DIR", "ACTIVATOR_CONFIG_DIR"},
+					},
+					&cli.StringSliceFlag{
+						Name:    "service",
+						Aliases: []string{"s", "only", "o"},
+						Usage:   "Check only specific service(s) by name, ID, directory, or port (repeatable or comma-separated)",
+					},
+				},
 				Action: func(c *cli.Context) error {
-					return runCheck(c, getConfigDirs(c), getFirstTarget(c))
+					return runCheck(c, getConfigDirs(c), "")
 				},
 			},
 			{
@@ -998,9 +1246,18 @@ func main() {
 				Usage:       "List all available workspace configurations",
 				Description: "Scans ~/.config/turn/projects and displays registered workspace keys with usage hints.",
 				Flags: []cli.Flag{
+					&cli.StringFlag{
+						Name:    "config-dir",
+						Usage:   "Directory containing workspace YAML configs (default: ~/.config/turn/projects)",
+						EnvVars: []string{"TURN_CONFIG_DIR", "ACTIVATOR_CONFIG_DIR"},
+					},
 					&cli.BoolFlag{
 						Name:  "raw",
 						Usage: "Print only workspace keys (one per line) for shell scripting or piping",
+					},
+					&cli.StringFlag{
+						Name:  "services",
+						Usage: "Print service identifiers for a specific workspace (one per line)",
 					},
 				},
 				Action: func(c *cli.Context) error {
@@ -1224,8 +1481,12 @@ func main() {
 				case "init":
 					return runInit()
 				default:
-					return runOn(c, dirs, target)
+					return runOn(c, dirs, "", true)
 				}
+			}
+
+			if len(c.StringSlice("service")) > 0 {
+				return runOn(c, dirs, "", true)
 			}
 
 			return cli.ShowAppHelp(c)

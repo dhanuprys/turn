@@ -32,6 +32,8 @@ type PortStatus struct {
 	IsSelf         bool     // True if the listening process belongs to a declaring workspace
 	OwnerWorkspace string   // Workspace that owns the listening process, when known
 	Duplicate      bool     // Port is declared more than once by services in the same workspace
+	Restricted     bool     // True if port is listed in settings.yaml restricted_ports
+	RestrictedBy   string   // Label/name for the restricted port entry
 	Collisions     []string // Other workspaces that configure this same port
 	Declarations   []PortDeclaration
 	Workspaces     []string
@@ -202,29 +204,38 @@ func (s *Snapshot) buildChildren() {
 // loadCwds fetches working directories for every process that belongs to a
 // listening port family. It runs at most once per snapshot, on first use.
 func (s *Snapshot) loadCwds() {
-	pids := make(map[int]bool)
+	var initial []int
 	for port := range s.listeners {
-		for _, pid := range s.Family(port) {
-			pids[pid] = true
+		initial = append(initial, s.Family(port)...)
+	}
+	s.ensureCwds(initial)
+}
+
+// ensureCwds batch-fetches working directories for any PIDs in list not yet cached.
+func (s *Snapshot) ensureCwds(pids []int) {
+	seen := make(map[int]bool)
+	var missing []int
+	for _, pid := range pids {
+		if pid <= 1 || seen[pid] {
+			continue
+		}
+		seen[pid] = true
+		if _, ok := s.cwds[pid]; !ok {
+			missing = append(missing, pid)
 		}
 	}
-	if len(pids) == 0 {
+	if len(missing) == 0 {
 		return
 	}
-
-	var ordered []int
-	for pid := range pids {
-		ordered = append(ordered, pid)
-	}
-	sort.Ints(ordered)
+	sort.Ints(missing)
 
 	// lsof accepts a comma-separated PID list; keep batches bounded.
-	for start := 0; start < len(ordered); start += 100 {
+	for start := 0; start < len(missing); start += 100 {
 		end := start + 100
-		if end > len(ordered) {
-			end = len(ordered)
+		if end > len(missing) {
+			end = len(missing)
 		}
-		batch := ordered[start:end]
+		batch := missing[start:end]
 		pidList := make([]string, 0, len(batch))
 		for _, pid := range batch {
 			pidList = append(pidList, strconv.Itoa(pid))
@@ -338,18 +349,197 @@ func (s *Snapshot) Family(port int) []int {
 
 	// Add every descendant of the current family, so a supervisor's other
 	// workers are included even when they do not hold the port themselves.
-	queue := append([]int(nil), all...)
+	return s.expandDescendants(all, seen)
+}
+
+func (s *Snapshot) expandDescendants(roots []int, seen map[int]bool) []int {
+	if seen == nil {
+		myPID := os.Getpid()
+		myPPID := os.Getppid()
+		seen = map[int]bool{0: true, 1: true, myPID: true, myPPID: true}
+		for _, r := range roots {
+			seen[r] = true
+		}
+	}
+	all := append([]int(nil), roots...)
+	queue := append([]int(nil), roots...)
 	for len(queue) > 0 {
 		pid := queue[0]
 		queue = queue[1:]
 		for _, child := range s.children[pid] {
-			if add(child) {
-				queue = append(queue, child)
+			if child <= 1 || seen[child] {
+				continue
 			}
+			seen[child] = true
+			all = append(all, child)
+			queue = append(queue, child)
+		}
+	}
+	return all
+}
+
+// serviceCommandSpec extracts the executable name and distinctive argument tokens
+// from a service's shell command (stripping leading ENV=val assignments).
+func serviceCommandSpec(command string) (bin string, tokens []string) {
+	fields := strings.Fields(command)
+	idx := 0
+	for idx < len(fields) && isEnvAssignment(fields[idx]) {
+		idx++
+	}
+	if idx >= len(fields) {
+		return "", nil
+	}
+
+	// Unwrap "go tool <bin>" so we match the actual tool binary (e.g. air).
+	if filepath.Base(fields[idx]) == "go" && idx+2 < len(fields) && fields[idx+1] == "tool" {
+		idx += 2
+	}
+
+	bin = strings.ToLower(filepath.Base(fields[idx]))
+	for _, tok := range fields[idx+1:] {
+		if tok == "--" || tok == "&&" || tok == "||" || tok == ";" || tok == "|" {
+			if tok != "--" {
+				break
+			}
+			continue
+		}
+		clean := strings.Trim(tok, `"'`)
+		if clean == "" {
+			continue
+		}
+		tokens = append(tokens, clean)
+	}
+	return bin, tokens
+}
+
+func isEnvAssignment(tok string) bool {
+	eq := strings.IndexByte(tok, '=')
+	if eq <= 0 {
+		return false
+	}
+	for i := 0; i < eq; i++ {
+		c := tok[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_') {
+			return false
+		}
+		if i == 0 && c >= '0' && c <= '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func matchesCommandBin(comm, bin string) bool {
+	if bin == "" || comm == "" {
+		return false
+	}
+	base := strings.ToLower(filepath.Base(comm))
+	if base == bin {
+		return true
+	}
+	if strings.HasPrefix(bin, "python") && strings.HasPrefix(base, "python") {
+		return true
+	}
+	return false
+}
+
+func matchesServiceArgs(args, bin string, tokens []string) bool {
+	if args == "" {
+		return false
+	}
+	// If the command has no extra args (e.g. "air"), binary match is sufficient.
+	if len(tokens) == 0 {
+		return true
+	}
+
+	argsLower := strings.ToLower(args)
+	argFields := strings.Fields(argsLower)
+
+	// Require non-flag positional subcommand tokens (e.g. "artisan", "queue:work", "uvicorn", "main:app")
+	// and any explicit port numbers to appear in the process args.
+	for _, tok := range tokens {
+		tLower := strings.ToLower(tok)
+		if strings.HasPrefix(tLower, "-") {
+			continue
+		}
+		// Skip generic runner verbs that wrappers sometimes elide, unless it's the only token.
+		if (tLower == "run" || tLower == "-m") && len(tokens) > 1 {
+			continue
+		}
+		matched := false
+		for _, af := range argFields {
+			if af == tLower || strings.HasSuffix(af, "/"+tLower) || strings.Contains(af, "="+tLower) {
+				matched = true
+				break
+			}
+		}
+		if !matched && !strings.Contains(argsLower, tLower) {
+			return false
+		}
+	}
+	return true
+}
+
+// FindServicePIDs finds processes belonging to svc (matching command binary,
+// command-line tokens, and working directory) plus their descendants. Useful
+// both for portless workers (e.g. queue:work) and crashed/rebuilding supervisors.
+func (s *Snapshot) FindServicePIDs(svc config.Service, wsDir string) []int {
+	serviceDir := svc.Directory
+	if serviceDir == "" {
+		serviceDir = wsDir
+	} else if !filepath.IsAbs(serviceDir) && wsDir != "" {
+		serviceDir = filepath.Join(wsDir, serviceDir)
+	}
+	if serviceDir == "" || isBroadDir(serviceDir) {
+		return nil
+	}
+	resolvedDir := cleanPath(serviceDir)
+
+	bin, tokens := serviceCommandSpec(svc.Command)
+	if bin == "" {
+		return nil
+	}
+
+	myPID := os.Getpid()
+	myPPID := os.Getppid()
+	var candidates []int
+
+	for pid, pi := range s.procs {
+		if pid <= 1 || pid == myPID || pid == myPPID {
+			continue
+		}
+		if IsShellOrSystem(pi.Comm) {
+			continue
+		}
+		if !matchesCommandBin(pi.Comm, bin) {
+			continue
+		}
+		if !matchesServiceArgs(pi.Args, bin, tokens) {
+			continue
+		}
+		candidates = append(candidates, pid)
+	}
+
+	if len(candidates) == 0 {
+		return nil
+	}
+
+	s.cwdOnce.Do(s.loadCwds)
+	s.ensureCwds(candidates)
+
+	var matchedRoots []int
+	for _, pid := range candidates {
+		cwd := s.cwds[pid]
+		if cwd != "" && cleanPath(cwd) == resolvedDir {
+			matchedRoots = append(matchedRoots, pid)
 		}
 	}
 
-	return all
+	if len(matchedRoots) == 0 {
+		return nil
+	}
+	sort.Ints(matchedRoots)
+	return s.expandDescendants(matchedRoots, nil)
 }
 
 // processTargets returns the paths a process could have been started from:
@@ -768,6 +958,12 @@ func containsString(items []string, needle string) bool {
 // intra-workspace duplicate declarations. For listening ports, it verifies
 // whether the process belongs to this workspace (IsSelf).
 func ScanWorkspace(ws *config.Workspace, allWorkspaces ...*config.Workspace) []PortStatus {
+	return ScanWorkspaceWithRestricted(ws, nil, allWorkspaces...)
+}
+
+// ScanWorkspaceWithRestricted behaves like ScanWorkspace while also checking
+// each service port against explicitly configured restricted ports.
+func ScanWorkspaceWithRestricted(ws *config.Workspace, restricted map[int]string, allWorkspaces ...*config.Workspace) []PortStatus {
 	collisions := make(map[int][]string)
 	for _, other := range allWorkspaces {
 		if other.Key == ws.Key {
@@ -791,6 +987,23 @@ func ScanWorkspace(ws *config.Workspace, allWorkspaces ...*config.Workspace) []P
 	var statuses []PortStatus
 	for _, svc := range ws.Services {
 		if svc.Port <= 0 {
+			pids := snap.FindServicePIDs(svc, ws.Directory)
+			listening := len(pids) > 0
+			pid := 0
+			proc := ""
+			if listening {
+				pid = pids[0]
+				proc = snap.ProcessName(pid)
+			}
+			statuses = append(statuses, PortStatus{
+				Port:        0,
+				Listening:   listening,
+				PID:         pid,
+				ProcessName: proc,
+				IsSelf:      listening,
+				Workspaces:  []string{ws.Key},
+				Services:    []string{svc.Name},
+			})
 			continue
 		}
 		listening, pid, proc := snap.Check(svc.Port)
@@ -799,17 +1012,20 @@ func ScanWorkspace(ws *config.Workspace, allWorkspaces ...*config.Workspace) []P
 			isSelf = snap.IsOwnedBy(svc.Port, svc.Directory, ws.Directory)
 		}
 
+		restrictedBy, isRestricted := restricted[svc.Port]
 		otherWs := append([]string(nil), collisions[svc.Port]...)
 		statuses = append(statuses, PortStatus{
-			Port:        svc.Port,
-			Listening:   listening,
-			PID:         pid,
-			ProcessName: proc,
-			IsSelf:      isSelf,
-			Duplicate:   ownCount[svc.Port] > 1,
-			Collisions:  otherWs,
-			Workspaces:  append([]string{ws.Key}, otherWs...),
-			Services:    []string{svc.Name},
+			Port:         svc.Port,
+			Listening:    listening,
+			PID:          pid,
+			ProcessName:  proc,
+			IsSelf:       isSelf,
+			Duplicate:    ownCount[svc.Port] > 1,
+			Restricted:   isRestricted,
+			RestrictedBy: restrictedBy,
+			Collisions:   otherWs,
+			Workspaces:   append([]string{ws.Key}, otherWs...),
+			Services:     []string{svc.Name},
 		})
 	}
 	return statuses
@@ -821,17 +1037,25 @@ type portDecl struct {
 }
 
 type portInfo struct {
-	port       int
-	workspaces []string
-	services   []string
-	decls      []portDecl
-	duplicate  bool
+	port         int
+	workspaces   []string
+	services     []string
+	decls        []portDecl
+	duplicate    bool
+	restricted   bool
+	restrictedBy string
 }
 
 // ScanAll builds a global port map across all workspaces, probes their listening status,
 // attributes listeners to workspaces, and identifies conflicts (ports configured
 // across multiple workspaces) and duplicate declarations.
 func ScanAll(workspaces []*config.Workspace) ([]PortStatus, []Conflict) {
+	return ScanAllWithRestricted(workspaces, nil)
+}
+
+// ScanAllWithRestricted behaves like ScanAll while also incorporating explicit
+// restricted ports from global settings.
+func ScanAllWithRestricted(workspaces []*config.Workspace, restricted map[int]string) ([]PortStatus, []Conflict) {
 	portMap := make(map[int]*portInfo)
 	var ports []int
 
@@ -861,6 +1085,20 @@ func ScanAll(workspaces []*config.Workspace) ([]PortStatus, []Conflict) {
 		}
 	}
 
+	for p, label := range restricted {
+		if p <= 0 || p > 65535 {
+			continue
+		}
+		info, exists := portMap[p]
+		if !exists {
+			info = &portInfo{port: p}
+			portMap[p] = info
+			ports = append(ports, p)
+		}
+		info.restricted = true
+		info.restrictedBy = label
+	}
+
 	sort.Ints(ports)
 	snap := NewSnapshot()
 
@@ -882,7 +1120,7 @@ func ScanAll(workspaces []*config.Workspace) ([]PortStatus, []Conflict) {
 
 			owner := ""
 			isSelf := false
-			if listening {
+			if listening && len(info.decls) > 0 {
 				family := snap.Family(port)
 				best := 0
 				for _, decl := range info.decls {
@@ -911,6 +1149,8 @@ func ScanAll(workspaces []*config.Workspace) ([]PortStatus, []Conflict) {
 				IsSelf:         isSelf,
 				OwnerWorkspace: owner,
 				Duplicate:      info.duplicate,
+				Restricted:     info.restricted,
+				RestrictedBy:   info.restrictedBy,
 				Declarations:   declarations,
 				Workspaces:     info.workspaces,
 				Services:       info.services,
@@ -920,14 +1160,24 @@ func ScanAll(workspaces []*config.Workspace) ([]PortStatus, []Conflict) {
 
 	wg.Wait()
 
-	// Detect conflicts
+	// Detect conflicts (multi-workspace collisions or workspace colliding with a restricted port)
 	var conflicts []Conflict
 	for _, s := range statuses {
-		if len(s.Workspaces) > 1 {
+		if len(s.Workspaces) > 1 || (s.Restricted && len(s.Workspaces) > 0) {
+			wsList := append([]string(nil), s.Workspaces...)
+			svcList := append([]string(nil), s.Services...)
+			if s.Restricted {
+				label := s.RestrictedBy
+				if label == "" {
+					label = "restricted"
+				}
+				wsList = append(wsList, "restricted")
+				svcList = append(svcList, label)
+			}
 			conflicts = append(conflicts, Conflict{
 				Port:       s.Port,
-				Workspaces: s.Workspaces,
-				Services:   s.Services,
+				Workspaces: wsList,
+				Services:   svcList,
 			})
 		}
 	}
@@ -1093,23 +1343,10 @@ func StopWorkspace(ws *config.Workspace, force bool) (StopResult, error) {
 			}
 		}
 
-		// 2. Look for orphan supervisors (e.g. air) running in the service directory
-		// even if the port is not currently bound (e.g. Go compilation error or crashed child).
-		serviceDir := svc.Directory
-		if !filepath.IsAbs(serviceDir) && ws.Directory != "" {
-			serviceDir = filepath.Join(ws.Directory, serviceDir)
-		}
-
-		runners := []string{"air", "node", "bun", "python", "python3"}
-		for _, runner := range runners {
-			if strings.Contains(svc.Command, runner) {
-				for _, opid := range FindProcessByCommandAndCwd(runner, serviceDir) {
-					addTarget(opid)
-					for _, d := range GetDescendants(opid) {
-						addTarget(d)
-					}
-				}
-			}
+		// 2. Look for matching service processes (portless workers like queue:work,
+		// or supervisors like air whose child has crashed and released the port).
+		for _, pid := range snap.FindServicePIDs(svc, ws.Directory) {
+			addTarget(pid)
 		}
 	}
 

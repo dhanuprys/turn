@@ -29,7 +29,7 @@ func PrintPortsTable(w io.Writer, ports []port.PortStatus, conflicts []port.Conf
 	card.AddLine(header, divider)
 
 	for _, s := range ports {
-		hasConflict := len(s.Workspaces) > 1
+		hasConflict := len(s.Workspaces) > 1 || (s.Restricted && len(s.Workspaces) > 0)
 		marked := hasConflict || s.Duplicate
 		if s.Duplicate {
 			totalDuplicate++
@@ -40,6 +40,8 @@ func PrintPortsTable(w io.Writer, ports []port.PortStatus, conflicts []port.Conf
 		portCol := Sky + portStr + Reset
 		if marked {
 			portCol = Red + Bold + portStr + Reset
+		} else if s.Restricted {
+			portCol = Amber + portStr + Reset
 		}
 
 		// 2. Status Column
@@ -53,6 +55,14 @@ func PrintPortsTable(w io.Writer, ports []port.PortStatus, conflicts []port.Conf
 				procStr = fmt.Sprintf(" (%d %s)", s.PID, s.ProcessName)
 			}
 			statusCol = Green + Bold + "● RUNNING" + Reset + Dim + procStr + Reset
+		case s.Listening && s.Restricted && len(s.Workspaces) == 0:
+			totalActive++
+			foreignActive++
+			procStr := " (owner unknown)"
+			if s.PID > 0 {
+				procStr = fmt.Sprintf(" (%d %s)", s.PID, s.ProcessName)
+			}
+			statusCol = Amber + Bold + "🔒 RESTRICTED" + Reset + Dim + procStr + Reset
 		case s.Listening && s.PID > 0:
 			totalActive++
 			foreignActive++
@@ -64,8 +74,14 @@ func PrintPortsTable(w io.Writer, ports []port.PortStatus, conflicts []port.Conf
 			statusCol = Rose + Bold + "✖ FOREIGN" + Reset + Dim + " (owner unknown)" + Reset
 		case s.Duplicate:
 			statusCol = Amber + Bold + "⚠ DUPLICATE" + Reset + " " + Dim + "○ FREE" + Reset
+		case s.Restricted && len(s.Workspaces) == 0:
+			statusCol = Amber + Bold + "🔒 RESTRICTED" + Reset + " " + Dim + "○ FREE" + Reset
 		case hasConflict:
-			statusCol = Amber + Bold + fmt.Sprintf("⚠ COLLISION (%d)", len(s.Workspaces)) + Reset + " " + Dim + "○ FREE" + Reset
+			count := len(s.Workspaces)
+			if s.Restricted {
+				count++
+			}
+			statusCol = Amber + Bold + fmt.Sprintf("⚠ COLLISION (%d)", count) + Reset + " " + Dim + "○ FREE" + Reset
 		default:
 			statusCol = Dim + "○ FREE" + Reset
 		}
@@ -97,6 +113,13 @@ func PrintPortsTable(w io.Writer, ports []port.PortStatus, conflicts []port.Conf
 				return decls[i].workspace == s.OwnerWorkspace && decls[j].workspace != s.OwnerWorkspace
 			})
 		}
+		if s.Restricted {
+			label := s.RestrictedBy
+			if label == "" {
+				label = "restricted"
+			}
+			decls = append(decls, decl{workspace: "[restricted]", service: label})
+		}
 
 		ws0, svc0 := "", ""
 		if len(decls) > 0 {
@@ -106,7 +129,7 @@ func PrintPortsTable(w io.Writer, ports []port.PortStatus, conflicts []port.Conf
 		wsColor := Amber
 		if s.Listening && s.IsSelf {
 			wsColor = Mint
-		} else if s.Listening {
+		} else if s.Listening && !s.Restricted {
 			wsColor = Rose
 		}
 
@@ -117,18 +140,22 @@ func PrintPortsTable(w io.Writer, ports []port.PortStatus, conflicts []port.Conf
 			PadRight(White+svc0+Reset, 30))
 		card.AddLine(line)
 
-		// Show every additional declaration (other workspaces or duplicates).
+		// Show every additional declaration (other workspaces, duplicates, or restricted entry).
 		if len(decls) > 1 {
 			subColor := Rose
 			if s.Duplicate && !hasConflict {
 				subColor = Amber
 			}
 			for i := 1; i < len(decls); i++ {
+				rowColor := subColor
+				if decls[i].workspace == "[restricted]" && !hasConflict {
+					rowColor = Amber
+				}
 				subLine := fmt.Sprintf("  %s  %s  %s  %s",
 					strings.Repeat(" ", 7),
 					strings.Repeat(" ", 30),
-					PadRight(subColor+decls[i].workspace+Reset, 16),
-					PadRight(subColor+decls[i].service+Reset, 30))
+					PadRight(rowColor+decls[i].workspace+Reset, 16),
+					PadRight(rowColor+decls[i].service+Reset, 30))
 				card.AddLine(subLine)
 			}
 		}
@@ -224,6 +251,9 @@ func PrintCheck(w io.Writer, ws *config.Workspace, statuses []port.PortStatus) {
 	card.Width = 86
 
 	metaLine := fmt.Sprintf("%sWorkspace:%s %s%s%s", Slate, Reset, Amber+Bold, ws.Key, Reset)
+	if ws.TotalServices > len(ws.Services) {
+		metaLine += fmt.Sprintf("  %s(%d of %d service(s))%s", Dim, len(ws.Services), ws.TotalServices, Reset)
+	}
 	header := fmt.Sprintf("%s  %-8s  %-24s  %-22s  %-24s%s",
 		Bold, "PORT", "STATUS", "SERVICE", "PROCESS", Reset)
 	divider := fmt.Sprintf("%s  ────────  ────────────────────────  ──────────────────────  ────────────────────────%s",
@@ -235,7 +265,9 @@ func PrintCheck(w io.Writer, ws *config.Workspace, statuses []port.PortStatus) {
 	conflictCount := 0
 	collisionCount := 0
 	duplicateCount := 0
+	restrictedCount := 0
 	freeCount := 0
+	portCount := 0
 
 	for _, s := range statuses {
 		svcName := "—"
@@ -243,7 +275,11 @@ func PrintCheck(w io.Writer, ws *config.Workspace, statuses []port.PortStatus) {
 			svcName = s.Services[0]
 		}
 
-		portStr := fmt.Sprintf(":%d", s.Port)
+		portCol := Dim + "—" + Reset
+		if s.Port > 0 {
+			portCount++
+			portCol = Sky + fmt.Sprintf(":%d", s.Port) + Reset
+		}
 		var statusCol string
 		var procCol string
 
@@ -254,6 +290,9 @@ func PrintCheck(w io.Writer, ws *config.Workspace, statuses []port.PortStatus) {
 		if s.Duplicate {
 			duplicateCount++
 		}
+		if s.Restricted {
+			restrictedCount++
+		}
 
 		if s.Listening {
 			if s.IsSelf {
@@ -261,6 +300,8 @@ func PrintCheck(w io.Writer, ws *config.Workspace, statuses []port.PortStatus) {
 				suffix := ""
 				if s.Duplicate {
 					suffix = " " + Amber + Bold + "⚠ DUPLICATE" + Reset
+				} else if s.Restricted {
+					suffix = " " + Amber + Bold + "⚠ RESTRICTED" + Reset
 				} else if hasCollision {
 					suffix = " " + Amber + Bold + "⚠ COLLISION" + Reset
 				}
@@ -277,8 +318,15 @@ func PrintCheck(w io.Writer, ws *config.Workspace, statuses []port.PortStatus) {
 					statusCol += " " + Amber + "⚠ DUP" + Reset
 				}
 				if s.PID > 0 {
-					if hasCollision {
-						procCol = Red + fmt.Sprintf("PID %d (%s) [%s]", s.PID, s.ProcessName, strings.Join(s.Collisions, ",")) + Reset
+					var tags []string
+					tags = append(tags, s.Collisions...)
+					if s.Restricted && s.RestrictedBy != "" {
+						tags = append(tags, s.RestrictedBy)
+					} else if s.Restricted {
+						tags = append(tags, "restricted")
+					}
+					if len(tags) > 0 {
+						procCol = Red + fmt.Sprintf("PID %d (%s) [%s]", s.PID, s.ProcessName, strings.Join(tags, ",")) + Reset
 					} else {
 						procCol = Red + fmt.Sprintf("PID %d (%s)", s.PID, s.ProcessName) + Reset
 					}
@@ -289,9 +337,19 @@ func PrintCheck(w io.Writer, ws *config.Workspace, statuses []port.PortStatus) {
 		} else {
 			freeCount++
 			switch {
+			case s.Port <= 0:
+				statusCol = Dim + "○ STOPPED" + Reset
+				procCol = Dim + "no port" + Reset
 			case s.Duplicate:
 				statusCol = Amber + Bold + "⚠ DUPLICATE" + Reset
 				procCol = Dim + "○ FREE" + Reset
+			case s.Restricted:
+				label := s.RestrictedBy
+				if label == "" {
+					label = "restricted"
+				}
+				statusCol = Amber + Bold + "⚠ RESTRICTED" + Reset
+				procCol = Dim + "○ FREE " + Reset + Amber + "[" + label + "]" + Reset
 			case hasCollision:
 				colDesc := s.Collisions[0]
 				if len(s.Collisions) > 1 {
@@ -306,7 +364,7 @@ func PrintCheck(w io.Writer, ws *config.Workspace, statuses []port.PortStatus) {
 		}
 
 		row := fmt.Sprintf("  %s  %s  %s  %s",
-			PadRight(Sky+portStr+Reset, 8),
+			PadRight(portCol, 8),
 			PadRight(statusCol, 24),
 			PadRight(White+svcName+Reset, 22),
 			PadRight(procCol, 24))
@@ -325,6 +383,12 @@ func PrintCheck(w io.Writer, ws *config.Workspace, statuses []port.PortStatus) {
 	} else if runningCount > 0 {
 		fmt.Fprintf(w, "\n  %s● %d of %d service(s) currently running (%d stopped, clean).%s\n", Mint+Bold, runningCount, len(statuses), freeCount, Reset)
 		fmt.Fprintf(w, "  %s➜ Run 'turn on %s' to launch remaining services, or 'turn off %s' to stop all.%s\n", Slate, ws.Key, ws.Key, Reset)
+	} else if portCount == 0 && len(statuses) > 0 {
+		fmt.Fprintf(w, "\n  %s✔ Checked %d portless service(s) — none currently running.%s\n", Mint+Bold, len(statuses), Reset)
+		fmt.Fprintf(w, "  %s➜ Run 'turn on %s' to boot this workspace.%s\n", Slate, ws.Key, Reset)
+	} else if portCount < len(statuses) {
+		fmt.Fprintf(w, "\n  %s✔ All %d configured port(s) are clean (%d portless service(s) stopped) and ready to launch!%s\n", Mint+Bold, portCount, len(statuses)-portCount, Reset)
+		fmt.Fprintf(w, "  %s➜ Run 'turn on %s' to boot this workspace.%s\n", Slate, ws.Key, Reset)
 	} else {
 		fmt.Fprintf(w, "\n  %s✔ All %d configured port(s) are clean and ready to launch!%s\n", Mint+Bold, len(statuses), Reset)
 		fmt.Fprintf(w, "  %s➜ Run 'turn on %s' to boot this workspace.%s\n", Slate, ws.Key, Reset)
@@ -332,6 +396,9 @@ func PrintCheck(w io.Writer, ws *config.Workspace, statuses []port.PortStatus) {
 
 	if collisionCount > 0 && conflictCount == 0 {
 		fmt.Fprintf(w, "  %s⚠ Note: %d port(s) collide with other workspace configuration(s). Avoid running them simultaneously.%s\n", Amber, collisionCount, Reset)
+	}
+	if restrictedCount > 0 {
+		fmt.Fprintf(w, "  %s⚠ Note: %d port(s) are marked restricted in ~/.config/turn/settings.yaml. Consider moving via 'turn next-port'.%s\n", Amber, restrictedCount, Reset)
 	}
 	if duplicateCount > 0 {
 		fmt.Fprintf(w, "  %s⚠ Note: %d port(s) are declared by more than one service in this workspace.%s\n", Amber, duplicateCount, Reset)
@@ -346,6 +413,9 @@ func PrintStop(w io.Writer, ws *config.Workspace, result port.StopResult) {
 	card.Width = 82
 
 	metaLine := fmt.Sprintf("%sWorkspace:%s %s%s%s", Slate, Reset, Amber+Bold, ws.Key, Reset)
+	if ws.TotalServices > len(ws.Services) {
+		metaLine += fmt.Sprintf("  %s(%d of %d service(s))%s", Dim, len(ws.Services), ws.TotalServices, Reset)
+	}
 	card.AddLine(metaLine, "")
 
 	if result.Stopped > 0 {
@@ -355,8 +425,8 @@ func PrintStop(w io.Writer, ws *config.Workspace, result port.StopResult) {
 		)
 	} else if len(result.Skipped) == 0 {
 		card.AddLine(
-			fmt.Sprintf("%s○ No active services found listening on configured ports.%s", Dim, Reset),
-			fmt.Sprintf("%sAll declared ports were already clean.%s", Slate, Reset),
+			fmt.Sprintf("%s○ No active processes found for the selected service(s).%s", Dim, Reset),
+			fmt.Sprintf("%sAll targeted services were already stopped.%s", Slate, Reset),
 		)
 	}
 

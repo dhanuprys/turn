@@ -131,3 +131,77 @@ auto_update:
 		t.Errorf("expected interval to be 12h, got %d", settings.GetAutoUpdateIntervalHours())
 	}
 }
+
+func TestLoadSettingsRestrictedPorts(t *testing.T) {
+	tempDir := t.TempDir()
+	content := `
+port_allocation:
+  reserved:
+    - 25555
+
+restricted_ports:
+  - port: 20100
+    name: Legacy Billing App
+  - port: 20110-20112
+    name: Worker Pool
+  - 20150
+`
+	if err := os.WriteFile(filepath.Join(tempDir, "settings.yaml"), []byte(content), 0644); err != nil {
+		t.Fatalf("failed to write test settings: %v", err)
+	}
+
+	settings, err := LoadSettings(tempDir)
+	if err != nil {
+		t.Fatalf("failed to load settings: %v", err)
+	}
+
+	restricted := settings.GetRestrictedPorts()
+	want := map[int]string{
+		25555: "reserved",
+		20100: "Legacy Billing App",
+		20110: "Worker Pool",
+		20111: "Worker Pool",
+		20112: "Worker Pool",
+		20150: "restricted",
+	}
+	if len(restricted) != len(want) {
+		t.Fatalf("got %d restricted ports (%v); want %d (%v)", len(restricted), restricted, len(want), want)
+	}
+	for p, label := range want {
+		if restricted[p] != label {
+			t.Errorf("restricted[%d] = %q; want %q", p, restricted[p], label)
+		}
+	}
+
+	// DefaultReservedPorts must NOT appear in GetRestrictedPorts(), only in GetReservedPorts()
+	if _, has3000 := restricted[3000]; has3000 {
+		t.Errorf("DefaultReservedPorts (3000) should not appear in GetRestrictedPorts()")
+	}
+	allReserved := settings.GetReservedPorts()
+	found20111 := false
+	for _, p := range allReserved {
+		if p == 20111 {
+			found20111 = true
+			break
+		}
+	}
+	if !found20111 {
+		t.Errorf("expected expanded restricted port 20111 in GetReservedPorts(), got %v", allReserved)
+	}
+}
+
+func TestLoadSettingsInvalidRestrictedPort(t *testing.T) {
+	tempDir := t.TempDir()
+	content := `
+restricted_ports:
+  - port: "not-a-port"
+    name: Broken
+`
+	if err := os.WriteFile(filepath.Join(tempDir, "settings.yaml"), []byte(content), 0644); err != nil {
+		t.Fatalf("failed to write test settings: %v", err)
+	}
+
+	if _, err := LoadSettings(tempDir); err == nil {
+		t.Fatalf("expected error for invalid restricted_ports entry, got nil")
+	}
+}

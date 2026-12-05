@@ -37,10 +37,44 @@ var DefaultReservedPorts = []int{
 	27017, // MongoDB (in the 20000-29999 band)
 }
 
+// RestrictedPortEntry represents an entry under `restricted_ports` in settings.yaml.
+// It accepts either a scalar port/range (e.g. 20150 or "20110-20115") or an object
+// with `port` and `name`.
+type RestrictedPortEntry struct {
+	Port string `yaml:"port"`
+	Name string `yaml:"name,omitempty"`
+}
+
+// UnmarshalYAML allows restricted_ports items to be written as bare numbers,
+// range strings, or { port, name } objects.
+func (r *RestrictedPortEntry) UnmarshalYAML(value *yaml.Node) error {
+	switch value.Kind {
+	case yaml.ScalarNode:
+		r.Port = strings.TrimSpace(value.Value)
+		r.Name = ""
+		return nil
+	case yaml.MappingNode:
+		type rawEntry struct {
+			Port string `yaml:"port"`
+			Name string `yaml:"name"`
+		}
+		var raw rawEntry
+		if err := value.Decode(&raw); err != nil {
+			return err
+		}
+		r.Port = strings.TrimSpace(raw.Port)
+		r.Name = strings.TrimSpace(raw.Name)
+		return nil
+	default:
+		return fmt.Errorf("restricted_ports entry must be a port number, range string, or {port, name} mapping")
+	}
+}
+
 // Settings represents global Turn configuration loaded from ~/.config/turn/settings.yaml
 type Settings struct {
-	PortAllocation PortAllocationSettings `yaml:"port_allocation"`
-	AutoUpdate     AutoUpdateSettings     `yaml:"auto_update"`
+	PortAllocation  PortAllocationSettings `yaml:"port_allocation"`
+	AutoUpdate      AutoUpdateSettings     `yaml:"auto_update"`
+	RestrictedPorts []RestrictedPortEntry  `yaml:"restricted_ports,omitempty"`
 }
 
 // AutoUpdateSettings defines rules for background update checks and alerts.
@@ -139,7 +173,70 @@ func (s *Settings) GetPortRange() (int, int, error) {
 	return DefaultPortMin, DefaultPortMax, nil
 }
 
-// GetReservedPorts returns a deduplicated and sorted list of all reserved ports.
+// parsePortSpec parses either a single port ("20100") or a range ("20110-20115" / "20110:20115").
+func parsePortSpec(spec string) ([]int, error) {
+	spec = strings.TrimSpace(spec)
+	if spec == "" {
+		return nil, fmt.Errorf("empty port value")
+	}
+	if strings.Contains(spec, "-") || strings.Contains(spec, ":") {
+		minVal, maxVal, err := ParsePortRange(spec)
+		if err != nil {
+			return nil, err
+		}
+		ports := make([]int, 0, maxVal-minVal+1)
+		for p := minVal; p <= maxVal; p++ {
+			ports = append(ports, p)
+		}
+		return ports, nil
+	}
+	p, err := strconv.Atoi(spec)
+	if err != nil || p <= 0 || p > 65535 {
+		return nil, fmt.Errorf("invalid port %q (expected 1-65535 or 'min-max')", spec)
+	}
+	return []int{p}, nil
+}
+
+func (s *Settings) validate() error {
+	for _, entry := range s.RestrictedPorts {
+		if _, err := parsePortSpec(entry.Port); err != nil {
+			return fmt.Errorf("invalid restricted_ports entry %q: %w", entry.Port, err)
+		}
+	}
+	return nil
+}
+
+// GetRestrictedPorts returns a map of explicitly restricted ports (from `restricted_ports`
+// and `port_allocation.reserved`) to their descriptive label. It excludes DefaultReservedPorts
+// so built-in allocator defaults do not clutter `turn check` or `turn ports`.
+func (s *Settings) GetRestrictedPorts() map[int]string {
+	result := make(map[int]string)
+
+	for _, p := range s.PortAllocation.Reserved {
+		if p > 0 && p <= 65535 {
+			result[p] = "reserved"
+		}
+	}
+
+	for _, entry := range s.RestrictedPorts {
+		ports, err := parsePortSpec(entry.Port)
+		if err != nil {
+			continue
+		}
+		label := strings.TrimSpace(entry.Name)
+		if label == "" {
+			label = "restricted"
+		}
+		for _, p := range ports {
+			result[p] = label
+		}
+	}
+
+	return result
+}
+
+// GetReservedPorts returns a deduplicated and sorted list of all reserved ports
+// for `turn next-port` allocation (DefaultReservedPorts + port_allocation.reserved + restricted_ports).
 func (s *Settings) GetReservedPorts() []int {
 	seen := make(map[int]bool)
 	var result []int
@@ -158,11 +255,43 @@ func (s *Settings) GetReservedPorts() []int {
 		}
 	}
 
+	for p := range s.GetRestrictedPorts() {
+		if !seen[p] {
+			seen[p] = true
+			result = append(result, p)
+		}
+	}
+
 	sort.Ints(result)
 	return result
 }
 
+// DefaultSettingsTemplate returns a starter settings.yaml content for new setups.
+func DefaultSettingsTemplate() string {
+	return `# Global Turn settings
+# Documentation: https://github.com/dhanuprys/turn
+
+port_allocation:
+  range: "20000-29999"
+
+# Ports reserved for external / non-Turn projects on this machine.
+# Turn will warn if any workspace declares these ports, flag them in 'turn ports',
+# and never allocate them via 'turn next-port'.
+#
+# Examples:
+# restricted_ports:
+#   - port: 20100
+#     name: Legacy Billing App
+#   - port: 20110-20115
+#     name: External Worker Pool
+#   - 20150
+restricted_ports: []
+`
+}
+
 // LoadSettings attempts to load settings.yaml from candidate directories.
+// If dirs are provided, those directories (and their parent directories, to support
+// passing ~/.config/turn/projects) take precedence over ~/.config/turn.
 // If none exist, it returns default settings without an error.
 func LoadSettings(dirs ...string) (*Settings, error) {
 	settings := &Settings{}
@@ -178,12 +307,15 @@ func LoadSettings(dirs ...string) (*Settings, error) {
 		allDirs = append(allDirs, expanded)
 	}
 
-	addDir("~/.config/turn")
-	for _, d := range dirs {
-		addDir(d)
-		if d != "" {
-			addDir(filepath.Dir(ExpandPath(d)))
+	if len(dirs) > 0 {
+		for _, d := range dirs {
+			addDir(d)
+			if d != "" {
+				addDir(filepath.Dir(ExpandPath(d)))
+			}
 		}
+	} else {
+		addDir("~/.config/turn")
 	}
 
 	for _, dir := range allDirs {
@@ -196,6 +328,9 @@ func LoadSettings(dirs ...string) (*Settings, error) {
 
 			if err := yaml.Unmarshal(data, settings); err != nil {
 				return nil, fmt.Errorf("failed to parse settings file at %s: %w", path, err)
+			}
+			if err := settings.validate(); err != nil {
+				return nil, fmt.Errorf("invalid settings file at %s: %w", path, err)
 			}
 			return settings, nil
 		}

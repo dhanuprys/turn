@@ -105,11 +105,74 @@ func BuildAppleScript(tabs []TabCommand, newWindow bool) string {
 	return sb.String()
 }
 
+// LaunchOptions configures workspace launch behavior.
+type LaunchOptions struct {
+	NewWindow       bool
+	DryRun          bool
+	SkipActive      bool
+	RestrictedPorts map[int]string
+}
+
 // Launch initiates the workspace by opening tabs in macOS Terminal.
-func Launch(ws *config.Workspace, allWorkspaces []*config.Workspace, newWindow bool, dryRun bool) error {
-	// 1. Directory validation & preparation
+func Launch(ws *config.Workspace, allWorkspaces []*config.Workspace, opts LaunchOptions) error {
+	// 1. Pre-flight check using one coherent snapshot.
+	statuses := port.ScanWorkspaceWithRestricted(ws, opts.RestrictedPorts, allWorkspaces...)
+	var foreignWarnings []string
+	var alreadyActive []string
+	var configWarnings []string
+	activeService := make(map[int]bool)
+
+	for i, s := range statuses {
+		svcName := "—"
+		if len(s.Services) > 0 {
+			svcName = s.Services[0]
+		}
+
+		if s.Listening {
+			proc := "owner unknown"
+			if s.PID > 0 {
+				proc = fmt.Sprintf("PID %d %s", s.PID, s.ProcessName)
+			}
+			if s.IsSelf {
+				activeService[i] = true
+				if s.Port > 0 {
+					alreadyActive = append(alreadyActive, fmt.Sprintf("Port %d already active (%s) [%s]",
+						s.Port, proc, svcName))
+				} else {
+					alreadyActive = append(alreadyActive, fmt.Sprintf("Process already active (%s) [%s]",
+						proc, svcName))
+				}
+			} else if s.Port > 0 {
+				foreignWarnings = append(foreignWarnings, fmt.Sprintf("Port %d in use by %s [%s]",
+					s.Port, proc, svcName))
+			}
+		}
+
+		if s.Duplicate {
+			configWarnings = append(configWarnings, fmt.Sprintf("Port %d is declared by multiple services in this workspace [%s]",
+				s.Port, svcName))
+		}
+		if s.Restricted {
+			label := s.RestrictedBy
+			if label == "" {
+				label = "restricted"
+			}
+			configWarnings = append(configWarnings, fmt.Sprintf("Port %d is marked restricted (%s) in settings.yaml [%s]",
+				s.Port, label, svcName))
+		}
+		if len(s.Collisions) > 0 {
+			configWarnings = append(configWarnings, fmt.Sprintf("Port %d is also configured by %s [%s]",
+				s.Port, strings.Join(s.Collisions, ", "), svcName))
+		}
+	}
+
+	// 2. Directory validation & preparation
 	var validTabs []TabCommand
-	for _, svc := range ws.Services {
+	for i, svc := range ws.Services {
+		if opts.SkipActive && activeService[i] {
+			continue
+		}
+
 		info, err := os.Stat(svc.Directory)
 		if err != nil || !info.IsDir() {
 			fmt.Fprintf(os.Stderr, "  %s✖ Directory not found:%s %s %s(%s)%s\n",
@@ -135,43 +198,8 @@ func Launch(ws *config.Workspace, allWorkspaces []*config.Workspace, newWindow b
 		})
 	}
 
-	if len(validTabs) == 0 {
+	if len(validTabs) == 0 && !(opts.SkipActive && len(alreadyActive) > 0) {
 		return fmt.Errorf("no valid services to launch in workspace %s", ws.Key)
-	}
-
-	// 2. Pre-flight port check using one coherent snapshot.
-	var foreignWarnings []string
-	var alreadyActive []string
-	var configWarnings []string
-
-	for _, s := range port.ScanWorkspace(ws, allWorkspaces...) {
-		svcName := "—"
-		if len(s.Services) > 0 {
-			svcName = s.Services[0]
-		}
-
-		if s.Listening {
-			proc := "owner unknown"
-			if s.PID > 0 {
-				proc = fmt.Sprintf("PID %d %s", s.PID, s.ProcessName)
-			}
-			if s.IsSelf {
-				alreadyActive = append(alreadyActive, fmt.Sprintf("Port %d already active (%s) [%s]",
-					s.Port, proc, svcName))
-			} else {
-				foreignWarnings = append(foreignWarnings, fmt.Sprintf("Port %d in use by %s [%s]",
-					s.Port, proc, svcName))
-			}
-		}
-
-		if s.Duplicate {
-			configWarnings = append(configWarnings, fmt.Sprintf("Port %d is declared by multiple services in this workspace [%s]",
-				s.Port, svcName))
-		}
-		if len(s.Collisions) > 0 {
-			configWarnings = append(configWarnings, fmt.Sprintf("Port %d is also configured by %s [%s]",
-				s.Port, strings.Join(s.Collisions, ", "), svcName))
-		}
 	}
 
 	// 3. Print Banner Card to stderr
@@ -181,34 +209,44 @@ func Launch(ws *config.Workspace, allWorkspaces []*config.Workspace, newWindow b
 	card.BorderColor = ui.Cyan
 
 	modeStr := "Frontmost Window"
-	if newWindow {
+	if opts.NewWindow {
 		modeStr = "Dedicated New Window"
 	}
 	card.AddLine(
 		fmt.Sprintf("%sWorkspace:%s %s%s%s%sMode:%s %s", ui.Slate, ui.Reset, ui.Amber+ui.Bold, ui.PadRight(ws.Key, 28), ui.Reset, ui.Slate, ui.Reset, modeStr),
 		fmt.Sprintf("%sDirectory:%s %s", ui.Slate, ui.Reset, ws.Directory),
+	)
+	if ws.TotalServices > len(ws.Services) {
+		card.AddLine(fmt.Sprintf("%sFilter:%s    %s%d of %d service(s) selected%s",
+			ui.Slate, ui.Reset, ui.Sky, len(ws.Services), ws.TotalServices, ui.Reset))
+	}
+	card.AddLine(
 		"",
 		fmt.Sprintf("%sSERVICES TO LAUNCH:%s", ui.Bold, ui.Reset),
 	)
 
-	for i, tab := range validTabs {
-		treeSymbol := "├─"
-		if i == len(validTabs)-1 {
-			treeSymbol = "└─"
-		}
-		portStr := ""
-		for _, svc := range ws.Services {
-			if svc.Name == tab.Title && svc.Port > 0 {
-				portStr = fmt.Sprintf(" :%d", svc.Port)
-				break
+	if len(validTabs) == 0 {
+		card.AddLine(fmt.Sprintf("  %s○ All selected service(s) are already active (--skip-active)%s", ui.Dim, ui.Reset))
+	} else {
+		for i, tab := range validTabs {
+			treeSymbol := "├─"
+			if i == len(validTabs)-1 {
+				treeSymbol = "└─"
 			}
+			portStr := ""
+			for _, svc := range ws.Services {
+				if svc.Name == tab.Title && svc.Port > 0 {
+					portStr = fmt.Sprintf(" :%d", svc.Port)
+					break
+				}
+			}
+			card.AddLine(fmt.Sprintf("  %s %s%s%s%s  %s%s%s",
+				ui.Slate+treeSymbol+ui.Reset,
+				ui.White+ui.Bold, tab.Title, ui.Reset,
+				ui.Sky+portStr+ui.Reset,
+				ui.Dim, tab.Command, ui.Reset,
+			))
 		}
-		card.AddLine(fmt.Sprintf("  %s %s%s%s%s  %s%s%s",
-			ui.Slate+treeSymbol+ui.Reset,
-			ui.White+ui.Bold, tab.Title, ui.Reset,
-			ui.Sky+portStr+ui.Reset,
-			ui.Dim, tab.Command, ui.Reset,
-		))
 	}
 	card.Render(os.Stderr)
 
@@ -236,7 +274,11 @@ func Launch(ws *config.Workspace, allWorkspaces []*config.Workspace, newWindow b
 		for _, s := range alreadyActive {
 			infoCard.AddLine(fmt.Sprintf("  %s•%s %s%s%s", ui.Mint, ui.Reset, ui.Slate, s, ui.Reset))
 		}
-		infoCard.AddLine("", fmt.Sprintf("%sTip: Run 'turn off %s' first if you wish to cleanly restart them.%s", ui.Slate, ws.Key, ui.Reset))
+		if opts.SkipActive {
+			infoCard.AddLine("", fmt.Sprintf("%sSkipping already-active service(s) (--skip-active).%s", ui.Slate, ui.Reset))
+		} else {
+			infoCard.AddLine("", fmt.Sprintf("%sTip: Run 'turn on %s --skip-active' to skip running ones, or 'turn off %s' to restart.%s", ui.Slate, ws.Key, ws.Key, ui.Reset))
+		}
 		infoCard.Render(os.Stderr)
 	}
 
@@ -254,9 +296,14 @@ func Launch(ws *config.Workspace, allWorkspaces []*config.Workspace, newWindow b
 		configCard.Render(os.Stderr)
 	}
 
-	script := BuildAppleScript(validTabs, newWindow)
+	if len(validTabs) == 0 {
+		fmt.Fprintf(os.Stderr, "\n  %s✔ All selected service(s) are already running — nothing new to launch.%s\n\n", ui.Mint+ui.Bold, ui.Reset)
+		return nil
+	}
 
-	if dryRun {
+	script := BuildAppleScript(validTabs, opts.NewWindow)
+
+	if opts.DryRun {
 		fmt.Fprintln(os.Stderr)
 		scriptCard := ui.NewCard("Dry Run: Generated AppleScript")
 		scriptCard.BorderColor = ui.Violet
