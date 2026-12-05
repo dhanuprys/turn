@@ -242,7 +242,7 @@ func PrintList(w io.Writer, workspaces []*config.Workspace) {
 	fmt.Fprintf(w, "  %sturn ports%s                       Display global port allocation & conflict map\n", Cyan, Reset)
 	fmt.Fprintf(w, "  %sturn next-port%s                   Allocate clean, conflict-free port (20000-29999)\n", Cyan, Reset)
 	fmt.Fprintf(w, "  %sturn snippet <workspace> -w%s     Inject architecture snippet into AGENTS.md for AI agents\n", Cyan, Reset)
-	fmt.Fprintf(w, "  %sturn examples%s                    Inspect or copy starter workspace templates\n", Cyan, Reset)
+	fmt.Fprintf(w, "  %sturn example%s                     Inspect or copy starter workspace templates\n", Cyan, Reset)
 }
 
 // PrintCheck prints the port availability audit for a single workspace.

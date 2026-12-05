@@ -4,215 +4,144 @@
 
 # ⚡ Turn
 
-**Turn** is a high-performance macOS terminal workspace launcher, development stack orchestrator, and port conflict manager built with Go.
+**Turn** is a macOS terminal workspace launcher, multi-service orchestrator, and port manager built with Go.
 
-It replaces messy shell scripts, manual tab opening, and port hunting with simple, declarative YAML configuration files and instant commands:
+It replaces manual tab setup and port hunting with declarative YAML configs and one-word commands:
 
 ```bash
-turn on my-app      # Boots all services in Terminal tabs & jumps to your project
-turn off my-app     # Gracefully stops all processes on that workspace's ports
-turn ports          # Audits network ports across all projects concurrently in <15ms
+turn on my-app       # Launch services in Terminal tabs & cd to project root
+turn check my-app    # Audit service status, foreign conflicts & collisions
+turn off my-app      # Gracefully stop workspace services
+turn ports           # Inspect all workspace ports and active listeners
 ```
 
 ---
 
 ## ✨ Features
 
-- **🚀 Instant Tab Batching**: Launches all workspace services in a single AppleScript batch (~1s total) without window focus bouncing or keyboard hijacking.
-- **⚡ Blazing Fast Port Auditor**: Uses Go goroutines (`net.DialTimeout`) to probe all project ports concurrently in under 15 milliseconds.
-- **🛡️ Pre-Flight Conflict Detection**: Warns you immediately before booting if any required port is already held by another process or workspace.
-- **🛑 Clean Teardown (`turn off`)**: Gracefully shuts down active services (`SIGTERM` with clean `SIGKILL` fallback).
-- **📂 Isolated User Configurations**: Personal project configs live in `~/.config/turn/projects/`, completely decoupled from git so upstream updates never cause merge conflicts.
-- **🔄 Built-in Auto-Updates**: Non-blocking daily background update checks and one-command upgrades via `turn update`.
-- **🖥️ Dual Shell Support**: First-class Zsh and Bash support with interactive tab completions and current shell directory switching.
+- **🚀 Single-Batch Terminal Launch**: Opens all (or selected) services in tabbed macOS Terminal windows in one AppleScript batch.
+- **🎯 Selective Service Control**: Run, check, or stop individual services by `id`, name, directory, or port (`turn on my-app api web`), or skip already-running tabs with `--skip-active`.
+- **🛡️ Accurate Port & Process Attribution**: Uses a point-in-time `lsof` + `ps` snapshot to distinguish your own running services (`● RUNNING`), foreign processes (`✖ CONFLICT`), cross-workspace collisions (`⚠ COLLISION`), and reserved/infrastructure ports (`⚠ RESTRICTED`).
+- **🛑 Safe Teardown (`turn off`)**: Stops only processes owned by the workspace (`SIGTERM` → `SIGKILL`), skipping foreign processes unless `--force` is passed.
+- **🧭 Safe Port Allocator (`turn next-port`)**: Finds conflict-free ports in `20000–29999` across active sockets, workspace configs, and reserved ranges.
+- **🤖 AI Agent Context (`turn snippet`)**: Writes accurate service/port documentation blocks into `AGENTS.md` or `CLAUDE.md`.
+- **📂 Isolated User Configs**: Personal YAML profiles live in `~/.config/turn/projects/`, decoupled from the repository.
+- **🔄 Background Auto-Updates**: Non-blocking daily update checks with one-command upgrades via `turn update`.
 
 ---
 
-## 📦 Quick Installation
+## 📦 Installation
 
 ### 1. Clone Turn
-Clone Turn into `~/.turn` (or any directory of your choice):
 
 ```bash
 git clone https://github.com/dhanuprys/turn.git ~/.turn
 ```
 
 ### 2. Add to Shell Profile
-Add the universal bootstrap line to your `~/.zshrc` (or `~/.bashrc`):
+
+Add to `~/.zshrc` (or `~/.bashrc`):
 
 ```bash
 echo 'source "$HOME/.turn/turn.sh"' >> ~/.zshrc
-```
-
-*(For Bash users, append to `~/.bashrc` instead)*
-
-### 3. Reload Shell
-```bash
 source ~/.zshrc
 ```
 
-> **Note**: If you have `go` installed, Turn compiles automatically. If not, Turn downloads the precompiled binary directly for your macOS architecture (`arm64` Apple Silicon or `amd64` Intel).
+> If `go` is installed, `turn.sh` compiles `bin/turn` automatically; otherwise it downloads the latest macOS release binary (`arm64` or `amd64`).
 
 ---
 
-## 🎯 Usage Cheat Sheet
+## 🎯 Commands
 
 | Command | Description |
 |---|---|
-| `turn on <workspace>` | Boots services in Terminal tabs and redirects shell to the project directory |
-| `turn on -w <workspace>` | Boots services into a **dedicated new Terminal window** |
-| `turn on --dry-run <workspace>` | Previews generated AppleScript and commands without launching |
-| `turn <workspace>` | Shorthand for `turn on <workspace>` |
-| `turn off <workspace>` | Gracefully stops all running services listening on workspace ports |
-| `turn ports` (or `turn status`) | Displays global port allocation map, active listeners, and detects collisions |
-| `turn check <workspace>` | Checks port availability and identifies conflicts for a specific workspace |
-| `turn show <workspace>` (or `inspect`) | Inspects YAML configuration, file path (`--path`), or raw output (`--raw`) |
-| `turn list` | Lists all available workspaces |
-| `turn example` (or `examples`) | Shows available workspace templates; inspect with `turn example <name>` or copy with `--copy` |
-| `turn next-port` | Finds & prints the next clean, conflict-free port (safe range: `20000-29999`) |
-| `turn snippet <workspace>` | Generates Markdown documentation snippet for AI agents (`AGENTS.md`). Supports `-w`, `-c`, `-f` |
-| `turn config` | Opens your `~/.config/turn` directory in your configured editor (`$EDITOR`, `code`, etc.) |
-| `turn update` | Updates Turn to the latest version. Supports `--check` (`-c`) and `--force` (`-f`) |
-| `turn uninstall` | Uninstalls Turn, cleans shell profiles, and removes binaries. Supports `--purge`, `--yes`, `--dry-run` |
+| `turn on <ws> [service...]` | Boot all or selected services in Terminal tabs and `cd` to workspace root (`turn <ws>` is shorthand) |
+| `turn off <ws> [service...]` | Stop workspace services (`--force` to also kill foreign processes on declared ports) |
+| `turn check <ws> [service...]` | Audit port availability, running services, collisions, and restricted ports |
+| `turn ports` | Display global port map (`--conflicts` / `-c` to show only collisions, duplicates, or restricted ports) |
+| `turn list` | List registered workspaces (`--raw` for keys, `--services <ws>` for service IDs) |
+| `turn show <ws>` | Inspect workspace YAML (`--raw`, `--path`, `--json`) |
+| `turn next-port` | Allocate free ports from `20000–29999` (`-n`, `-c` consecutive, `-s` start, `-r` range, `--json`, `-q`) |
+| `turn snippet <ws>` | Generate AI agent Markdown block (`-w` write `AGENTS.md`, `-f <file>`, `-c` clipboard) |
+| `turn example [name]` | List, inspect, or copy starter templates (`--copy`, `--as <name>`, `--force`) |
+| `turn config` | Open `~/.config/turn` in your editor (`$EDITOR`, `agy-ide`, `code`, or `open`) |
+| `turn update` | Update Turn (`--check` / `-c`, `--force` / `-f`) |
+| `turn init` | Emit shell integration & Zsh/Bash completions |
+| `turn uninstall` | Remove shell integration and binaries (`--purge`, `--yes`, `--dry-run`) |
+
+### Common Launch Flags (`turn on` / `turn <ws>`)
+- `-w`, `--new-window` — Open tabs in a dedicated new Terminal window
+- `-s`, `--service <sel>` — Target specific service(s) by ID, name, directory, or port (repeatable or comma-separated)
+- `--skip-active` — Skip launching services already running for this workspace
+- `--dry-run` — Preview generated AppleScript and shell commands without launching
+- `--config-dir <dir>` — Override workspace config directory
 
 ---
 
-## ⚙️ Configuration Guide
+## ⚙️ Configuration
 
-Workspace configurations are declarative YAML files stored in `~/.config/turn/projects/`.
-
-### Creating Your First Workspace
-
-You can copy a pre-built template with one command, or create a configuration manually:
+Workspace configs are YAML files stored in `~/.config/turn/projects/`:
 
 ```bash
-# 1. View built-in templates
-turn examples
-
-# 2. Copy a template directly into your projects folder
+# Copy a starter template
 turn example fullstack --copy --as my-app
 
-# 3. Edit your new configuration in your editor
+# Open ~/.config/turn in your editor
 turn config
 ```
 
-Or create a file directly in `~/.config/turn/projects/my-app.yaml`:
+Example `~/.config/turn/projects/my-app.yaml`:
 
-```bash
-mkdir -p ~/.config/turn/projects
-cat << 'EOF' > ~/.config/turn/projects/my-app.yaml
-# Descriptive name shown in banners
+```yaml
 name: My Awesome App
-
-# Base project directory (~ and environment variables are expanded)
 directory: ~/Projects/my-app
 
-# Optional: Docker container dependencies
 docker:
   - postgres17
   - redis
 
-# Optional: Environment variables shared across all services
 env:
   NODE_ENV: development
 
-# Services to spawn in dedicated Terminal tabs
 services:
-  - name: Backend API
+  - id: api
+    name: Backend API
     directory: backend             # Relative to workspace directory, or absolute
     command: air
-    port: 8080                    # Explicit port (auto-extracted from command if omitted)
+    port: 8080                     # Optional: auto-extracted from command if omitted
 
-  - name: Frontend UI
+  - id: web
+    name: Frontend UI
     directory: frontend
     command: npm run dev -- --port 3000
     port: 3000
-EOF
+
+  - id: worker
+    name: Queue Worker
+    directory: backend
+    command: php artisan queue:work
 ```
 
-Now you can immediately launch it:
+Subdirectories create hierarchical keys: `~/.config/turn/projects/work/api.yaml` → `turn on work/api`.
+
+### Selective Service Control
+
+When a `service` defines an `id` (or by name, directory, or port), you can target individual services:
 
 ```bash
-turn on my-app
-```
-
-### Hierarchical Workspaces (Subdirectories)
-You can organize workspaces into subdirectories inside `projects/`:
-```text
-~/.config/turn/
-├── settings.yaml          # Global settings
-└── projects/              # Dedicated workspace directory
-    ├── personal/
-    │   └── blog.yaml      # -> turn on personal/blog
-    └── work/
-        ├── api.yaml       # -> turn on work/api
-        └── all.yaml       # -> turn on work/all
-```
-
-### Inspecting Workspace Configurations (`turn show`)
-
-You can inspect any workspace configuration without opening an editor:
-
-```bash
-# View interactive styled configuration card with line numbers and metadata
-turn show momenu
-
-# Output pure raw YAML directly (ideal for piping or redirecting)
-turn show momenu --raw > momenu.yaml
-turn show momenu | grep port
-
-# Get only the absolute file path
-turn show momenu --path
-# -> /Users/dhanu/.config/turn/projects/momenu.yaml
-
-# Output parsed workspace model as JSON
-turn show momenu --json
+turn on my-app api web
+turn on my-app -s api --skip-active
+turn check my-app api
+turn off my-app web
 ```
 
 ---
 
-## 🧭 Safe Port Allocation (`turn next-port`)
+## 🛠️ Global Settings (`~/.config/turn/settings.yaml`)
 
-Turn includes a smart port allocator designed to eliminate manual port hunting and address-in-use collisions when setting up `.env` files for new services.
-
-### Why the `20000 – 29999` Band?
-- **Avoids system collisions**: Well clear of macOS AirPlay (`:5000`), Control Center (`:7000`), and shared dev databases (`:3306`, `:5432`, `:6379`, `:8123`, `:9000`).
-- **Avoids OS ephemeral ports**: Comfortably below the dynamic outbound port ranges on macOS (`49152+`) and Linux (`32768+`), preventing intermittent socket conflicts.
-- **Unprivileged**: Requires no `sudo` / root permissions.
-- **Easy to remember**: Clean, predictable 5-digit port numbers.
-
-### CLI Usage & Piping
-
-```bash
-# 1. Get the next clean, unallocated port
-$ turn next-port
-20242
-
-# 2. Pipe directly into your project's .env
-$ echo "API_PORT=$(turn next-port)" >> .env
-
-# 3. Allocate multiple free ports
-$ turn next-port -n 3
-20242
-20243
-20244
-
-# 4. Require consecutive ports (ideal for frontend + backend stacks)
-$ turn next-port -c -n 2
-20250
-20251
-
-# 5. Search starting from a specific port or within a custom range
-$ turn next-port -s 20300
-$ turn next-port -r 21000-25000
-```
-
-### Customizing Defaults (`~/.config/turn/settings.yaml`)
-
-You can customize the allocation range and reserved blacklist by creating a `settings.yaml` in `~/.config/turn/`:
+`turn config` creates a starter `settings.yaml` automatically if missing:
 
 ```yaml
-# ~/.config/turn/settings.yaml
 port_allocation:
   range: "20000-29999"
   reserved:
@@ -220,110 +149,56 @@ port_allocation:
     - 5000     # macOS AirPlay
     - 7000     # macOS Control Center
 
+restricted_ports:
+  - port: 5432
+    name: PostgreSQL
+  - port: 6379
+    name: Redis
+  - "30000-30100"
+
 auto_update:
-  enabled: true        # Enable background update checks (default: true)
-  interval_hours: 24   # Check frequency in hours (default: 24)
+  enabled: true
+  interval_hours: 24
 ```
+
+- `port_allocation.reserved`: Ports excluded by `turn next-port`.
+- `restricted_ports`: Ports flagged with `⚠ RESTRICTED` in `turn check`, `turn ports`, and `turn on` pre-flight warnings (accepts single ports, `"min-max"` ranges, or `{port, name}` entries).
 
 ---
 
-## 🤖 AI Agent Integration (`turn snippet`)
-
-When collaborating with AI coding agents (OpenCode, Claude Code, Cursor, Copilot), the agent needs to know how your dev stack is structured, which ports are reserved, and how to allocate new ports without collisions.
-
-Turn provides an automated generator:
+## 🧭 Port Allocation & AI Snippets
 
 ```bash
-# Print snippet to stdout
-turn snippet my-app
+# Allocate free ports
+turn next-port                    # Next clean port
+turn next-port -c -n 2            # 2 consecutive ports (e.g. API + UI)
+turn next-port -r 21000-22000     # Custom range
+echo "API_PORT=$(turn next-port -q)" >> .env
 
-# Write or update directly into ./AGENTS.md
+# Sync service/port docs into AGENTS.md
 turn snippet my-app -w
-
-# Copy directly to your macOS clipboard
-turn snippet my-app -c
-
-# Write to a custom file (e.g. CLAUDE.md)
-turn snippet my-app -f CLAUDE.md
 ```
 
-### Key Features:
-- **Zero Hallucination**: Generates an exact table of services, working directories, startup commands, and ports directly from your Turn YAML configuration.
-- **Smart Replacement**: Uses semantic tags (`<!-- turn:start -->` ... `<!-- turn:end -->`) so running `turn snippet <workspace> -w` in the future cleanly replaces the block without overwriting your custom instructions.
-- **Agent Rules**: Embeds explicit instructions telling the AI never to change `.env` ports without checking `turn ports` and to use `turn next-port` when creating new services.
-
----
-
-## 🔄 How Auto-Updating Works
-
-1. **Daily Non-Blocking Background Check**: When opening a terminal session (`eval "$(turn init)"` or `source turn.sh`), Turn checks once every 24 hours in a detached background process (`turn update --background`). It **never adds startup latency** to your shell.
-2. **Notification**: If an update is detected, Turn displays a gentle tip on your next shell launch:
-   ```text
-   💡 A new version of Turn is available! Run turn update to upgrade.
-   ```
-3. **Checking Upstream**:
-   ```bash
-   turn update --check   # Or turn update -c
-   ```
-4. **Upgrading**:
-   ```bash
-   turn update           # Fast-forwards git and recompiles, or downloads release binary
-   turn update --force   # Force rebuild / reinstall
-   ```
+`turn snippet` wraps content between `<!-- turn:start -->` and `<!-- turn:end -->` so re-running `-w` updates only the Turn section without touching your custom instructions.
 
 ---
 
 ## 🗑️ Uninstallation
 
-If you ever wish to remove Turn from your machine, Turn provides a dedicated uninstaller command that cleans up shell integrations and binaries cleanly:
-
 ```bash
-turn uninstall
+turn uninstall --dry-run   # Preview changes
+turn uninstall             # Remove shell hooks & binaries (keeps ~/.config/turn)
+turn uninstall --purge     # Remove everything including configs
 ```
-
-### Options
-
-| Flag | Description |
-|---|---|
-| `--purge`, `-p` | Also deletes your workspace configurations and `settings.yaml` in `~/.config/turn` |
-| `--yes`, `-y` | Skips confirmation prompts (useful for scripts) |
-| `--dry-run` | Previews files and shell profile lines that would be modified or deleted without making changes |
-
-### Previewing Removal (Dry Run)
-You can see exactly what would be removed prior to deleting anything:
-
-```bash
-turn uninstall --dry-run
-```
-
-### Complete Removal (Purge)
-To delete Turn along with all your workspace YAML configs:
-
-```bash
-turn uninstall --purge
-```
-
-### What `turn uninstall` Does:
-1. **Shell Profile Cleanup**: Automatically finds and removes `turn init` / `turn.sh` integration lines from `~/.zshrc`, `~/.bashrc`, `~/.zprofile`, `~/.bash_profile`, and `~/.profile` while leaving your other aliases and settings intact.
-2. **State Cleanup**: Deletes `.last_update_check` and `.update_available` runtime notification files.
-3. **Workspace Configurations**: Retains `~/.config/turn` by default (or deletes it if `--purge` is specified or confirmed interactively).
-4. **Binary & Directory Removal**: Removes `~/.turn` (if standard installation directory), the active binary `bin/turn`, and the companion `bin/activator` symlink.
 
 ---
 
 ## 🤝 Contributing
 
-Contributions, issues, and feature requests are welcome!
-
 ```bash
-# Run tests
 go test -v ./...
-
-# Build binary
 go build -o bin/turn ./cmd/turn
 ```
-
----
 
 ## 📄 License
 

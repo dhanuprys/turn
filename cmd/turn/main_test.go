@@ -1,7 +1,11 @@
 package main
 
 import (
+	"bytes"
+	"io"
+	"os"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/urfave/cli/v2"
@@ -15,20 +19,17 @@ func buildTestApp(capture *struct {
 	return &cli.App{
 		Name: "turn",
 		Flags: []cli.Flag{
-			&cli.StringFlag{Name: "config-dir"},
+			configDirFlag(),
 			&cli.BoolFlag{Name: "new-window", Aliases: []string{"w"}},
-			&cli.StringSliceFlag{Name: "service", Aliases: []string{"only", "o"}},
+			serviceFlag("target specific services"),
 			&cli.BoolFlag{Name: "dry-run"},
-			&cli.StringFlag{Name: "check", Aliases: []string{"c"}},
-			&cli.StringFlag{Name: "stop", Aliases: []string{"s"}},
 		},
 		Commands: []*cli.Command{
 			{
-				Name:    "on",
-				Aliases: []string{"boot"},
+				Name: "on",
 				Flags: []cli.Flag{
 					&cli.BoolFlag{Name: "new-window", Aliases: []string{"w"}},
-					&cli.StringSliceFlag{Name: "service", Aliases: []string{"s", "only", "o"}},
+					serviceFlag("target specific services"),
 					&cli.BoolFlag{Name: "dry-run"},
 				},
 				Action: func(c *cli.Context) error {
@@ -79,8 +80,8 @@ func TestParseWorkspaceAndServices(t *testing.T) {
 			wantServices: []string{"web", "proxy"},
 		},
 		{
-			name:         "on only flag with equals",
-			args:         []string{"turn", "on", "badhi", "--only=web"},
+			name:         "on service flag with equals",
+			args:         []string{"turn", "on", "badhi", "--service=web"},
 			wantTarget:   "badhi",
 			wantServices: []string{"web"},
 		},
@@ -105,6 +106,11 @@ func TestParseWorkspaceAndServices(t *testing.T) {
 		{
 			name:    "unknown flag after workspace errors",
 			args:    []string{"turn", "on", "badhi", "--dryrun"},
+			wantErr: true,
+		},
+		{
+			name:    "removed alias --only errors",
+			args:    []string{"turn", "on", "badhi", "--only=web"},
 			wantErr: true,
 		},
 		{
@@ -148,5 +154,92 @@ func TestParseWorkspaceAndServices(t *testing.T) {
 				t.Errorf("dryRun = %v; want %v", cap.dryRun, tt.wantDryRun)
 			}
 		})
+	}
+}
+
+func TestParseTrailingArgs(t *testing.T) {
+	pos, vals, bools, err := parseTrailingArgs(
+		[]string{"momenu", "--raw", "-f", "AGENTS.md", "--as=custom"},
+		map[string]string{"file": "file", "f": "file", "as": "as"},
+		map[string]string{"raw": "raw", "r": "raw"},
+	)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !reflect.DeepEqual(pos, []string{"momenu"}) {
+		t.Errorf("positionals = %v; want [momenu]", pos)
+	}
+	if vals["file"] != "AGENTS.md" || vals["as"] != "custom" {
+		t.Errorf("unexpected vals: %v", vals)
+	}
+	if !bools["raw"] {
+		t.Errorf("expected raw=true")
+	}
+
+	if _, _, _, err := parseTrailingArgs([]string{"momenu", "--unknown"}, nil, map[string]string{"raw": "raw"}); err == nil {
+		t.Errorf("expected error for unknown flag")
+	}
+	if _, _, _, err := parseTrailingArgs([]string{"momenu", "-f"}, map[string]string{"f": "file"}, nil); err == nil {
+		t.Errorf("expected error for dangling value flag")
+	}
+}
+
+func TestCanonicalCommandsSingleSource(t *testing.T) {
+	app := buildApp()
+
+	// Ensure no command registers ambiguous/duplicated aliases.
+	for _, cmd := range app.Commands {
+		if len(cmd.Aliases) > 0 {
+			t.Errorf("command %q has unexpected aliases %v; expected canonical single-source commands", cmd.Name, cmd.Aliases)
+		}
+	}
+
+	// Capture runInit output and verify all canonical commands are present and legacy boot aliases are absent.
+	oldStdout := os.Stdout
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("pipe failed: %v", err)
+	}
+	os.Stdout = w
+
+	runErr := runInit(app.Commands)
+	_ = w.Close()
+	os.Stdout = oldStdout
+
+	var buf bytes.Buffer
+	_, _ = io.Copy(&buf, r)
+	_ = r.Close()
+
+	if runErr != nil {
+		t.Fatalf("runInit failed: %v", runErr)
+	}
+	out := buf.String()
+
+	if strings.Contains(out, "boot()") || strings.Contains(out, "boot-config()") {
+		t.Errorf("runInit output should not contain legacy boot()/boot-config() aliases")
+	}
+	for _, cmd := range app.Commands {
+		if !strings.Contains(out, cmd.Name) {
+			t.Errorf("runInit output missing canonical command %q", cmd.Name)
+		}
+	}
+}
+
+func TestGlobalFlagBeforeSubcommand(t *testing.T) {
+	tmpDir := t.TempDir()
+	yamlPath := tmpDir + "/demo.yaml"
+	if err := os.WriteFile(yamlPath, []byte("name: Demo\ndirectory: "+tmpDir+"\nservices:\n  - id: web\n    name: Web\n    command: npm run dev\n    port: 29991\n"), 0644); err != nil {
+		t.Fatalf("failed to write yaml: %v", err)
+	}
+
+	app := buildApp()
+	if err := app.Run([]string{"turn", "--config-dir", tmpDir, "list", "--raw"}); err != nil {
+		t.Fatalf("turn --config-dir ... list --raw failed: %v", err)
+	}
+	if err := app.Run([]string{"turn", "--config-dir", tmpDir, "show", "demo", "--path"}); err != nil {
+		t.Fatalf("turn --config-dir ... show demo --path failed: %v", err)
+	}
+	if err := app.Run([]string{"turn", "--config-dir", tmpDir, "check", "demo", "web"}); err != nil {
+		t.Fatalf("turn --config-dir ... check demo web failed: %v", err)
 	}
 }

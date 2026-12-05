@@ -20,7 +20,7 @@ export TURN_HOME="$TURN_DIR"
 if [ ! -f "$TURN_DIR/bin/turn" ]; then
     mkdir -p "$TURN_DIR/bin"
     if command -v go >/dev/null 2>&1; then
-        (cd "$TURN_DIR" && go build -o "$TURN_DIR/bin/turn" ./cmd/turn 2>/dev/null && ln -sf turn "$TURN_DIR/bin/activator")
+        (cd "$TURN_DIR" && go build -o "$TURN_DIR/bin/turn" ./cmd/turn 2>/dev/null)
     else
         ARCH="$(uname -m)"
         case "$ARCH" in
@@ -50,7 +50,6 @@ if [ ! -f "$TURN_DIR/bin/turn" ]; then
                 fi
                 chmod +x "$TMP_BIN"
                 mv -f "$TMP_BIN" "$TURN_DIR/bin/turn"
-                ln -sf turn "$TURN_DIR/bin/activator" 2>/dev/null || true
             else
                 rm -f "$TMP_BIN"
             fi

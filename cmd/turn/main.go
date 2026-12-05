@@ -45,15 +45,12 @@ func resolveConfigDirs(customDir string) []string {
 	// 1. User config directory ~/.config/turn/projects (canonical)
 	addDir("~/.config/turn/projects")
 
-	// 2. Environment variable overrides
+	// 2. Environment variable override
 	if env := os.Getenv("TURN_CONFIG_DIR"); env != "" {
 		addDir(env)
 	}
-	if env := os.Getenv("ACTIVATOR_CONFIG_DIR"); env != "" {
-		addDir(env)
-	}
 
-	// 4. Current working directory ./configs
+	// 3. Current working directory ./configs
 	addDir("configs")
 
 	// 5. Relative to executable
@@ -69,6 +66,22 @@ func resolveConfigDirs(customDir string) []string {
 	}
 
 	return dirs
+}
+
+func configDirFlag() *cli.StringFlag {
+	return &cli.StringFlag{
+		Name:    "config-dir",
+		Usage:   "Directory containing workspace YAML configs (default: ~/.config/turn/projects)",
+		EnvVars: []string{"TURN_CONFIG_DIR"},
+	}
+}
+
+func serviceFlag(usage string) *cli.StringSliceFlag {
+	return &cli.StringSliceFlag{
+		Name:    "service",
+		Aliases: []string{"s"},
+		Usage:   usage,
+	}
 }
 
 func getFlagBool(c *cli.Context, names ...string) bool {
@@ -94,7 +107,7 @@ func getFirstTarget(c *cli.Context) string {
 	args := c.Args().Slice()
 	for i, arg := range args {
 		if !strings.HasPrefix(arg, "-") {
-			if arg == "on" || arg == "boot" || arg == "start" || arg == "up" {
+			if arg == "on" {
 				for j := i + 1; j < len(args); j++ {
 					if !strings.HasPrefix(args[j], "-") {
 						return args[j]
@@ -152,7 +165,7 @@ func parseWorkspaceAndServices(c *cli.Context, initialTarget string, skipRootVer
 		arg := args[i]
 
 		if endOfFlags {
-			if skipRootVerb && target == "" && (arg == "on" || arg == "boot" || arg == "start" || arg == "up") {
+			if skipRootVerb && target == "" && arg == "on" {
 				skipRootVerb = false
 				continue
 			}
@@ -167,7 +180,7 @@ func parseWorkspaceAndServices(c *cli.Context, initialTarget string, skipRootVer
 		switch {
 		case arg == "--":
 			endOfFlags = true
-		case arg == "--service" || arg == "-s" || arg == "--only" || arg == "-o":
+		case arg == "--service" || arg == "-s":
 			if i+1 >= len(args) {
 				return "", nil, fmt.Errorf("flag %s requires a service name", arg)
 			}
@@ -177,19 +190,13 @@ func parseWorkspaceAndServices(c *cli.Context, initialTarget string, skipRootVer
 			services = append(services, strings.TrimPrefix(arg, "--service="))
 		case strings.HasPrefix(arg, "-s="):
 			services = append(services, strings.TrimPrefix(arg, "-s="))
-		case strings.HasPrefix(arg, "--only="):
-			services = append(services, strings.TrimPrefix(arg, "--only="))
-		case strings.HasPrefix(arg, "-o="):
-			services = append(services, strings.TrimPrefix(arg, "-o="))
-		case arg == "--config-dir" || arg == "--check" || arg == "-c" || arg == "--stop":
+		case arg == "--config-dir":
 			if i+1 >= len(args) {
 				return "", nil, fmt.Errorf("flag %s requires a value", arg)
 			}
 			i++
-		case strings.HasPrefix(arg, "--config-dir="),
-			strings.HasPrefix(arg, "--check="),
-			strings.HasPrefix(arg, "--stop="):
-			// Already consumed by getConfigDirs / flags
+		case strings.HasPrefix(arg, "--config-dir="):
+			// Already consumed by getConfigDirs
 		case arg == "--new-window" || arg == "-w" || arg == "--dry-run" ||
 			arg == "--skip-active" || arg == "--force" || arg == "-f" ||
 			arg == "--help" || arg == "-h":
@@ -197,7 +204,7 @@ func parseWorkspaceAndServices(c *cli.Context, initialTarget string, skipRootVer
 		case strings.HasPrefix(arg, "-"):
 			return "", nil, fmt.Errorf("unknown flag: %s", arg)
 		default:
-			if skipRootVerb && target == "" && (arg == "on" || arg == "boot" || arg == "start" || arg == "up") {
+			if skipRootVerb && target == "" && arg == "on" {
 				skipRootVerb = false
 				continue
 			}
@@ -210,6 +217,60 @@ func parseWorkspaceAndServices(c *cli.Context, initialTarget string, skipRootVer
 	}
 
 	return target, services, nil
+}
+
+// parseTrailingArgs parses positional arguments and flags that appear after a positional target
+// (e.g. `turn show my-app --raw`, `turn snippet my-app -f AGENTS.md`).
+// valueFlags maps long/short flag forms (without leading dashes) to canonical flag names.
+// boolFlags maps long/short flag forms (without leading dashes) to canonical flag names.
+func parseTrailingArgs(args []string, valueFlags map[string]string, boolFlags map[string]string) (positionals []string, values map[string]string, bools map[string]bool, err error) {
+	values = make(map[string]string)
+	bools = make(map[string]bool)
+	endOfFlags := false
+
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if endOfFlags {
+			positionals = append(positionals, arg)
+			continue
+		}
+		if arg == "--" {
+			endOfFlags = true
+			continue
+		}
+		if !strings.HasPrefix(arg, "-") || arg == "-" {
+			positionals = append(positionals, arg)
+			continue
+		}
+
+		// Handle --flag=val or -f=val
+		if eqIdx := strings.IndexByte(arg, '='); eqIdx > 0 {
+			flagKey := strings.TrimLeft(arg[:eqIdx], "-")
+			val := arg[eqIdx+1:]
+			if canonical, ok := valueFlags[flagKey]; ok {
+				values[canonical] = val
+				continue
+			}
+			return nil, nil, nil, fmt.Errorf("unknown flag: %s", arg[:eqIdx])
+		}
+
+		flagKey := strings.TrimLeft(arg, "-")
+		if canonical, ok := boolFlags[flagKey]; ok {
+			bools[canonical] = true
+			continue
+		}
+		if canonical, ok := valueFlags[flagKey]; ok {
+			if i+1 >= len(args) {
+				return nil, nil, nil, fmt.Errorf("flag %s requires a value", arg)
+			}
+			values[canonical] = args[i+1]
+			i++
+			continue
+		}
+		return nil, nil, nil, fmt.Errorf("unknown flag: %s", arg)
+	}
+
+	return positionals, values, bools, nil
 }
 
 func runOn(c *cli.Context, configDirs []string, initialTarget string, skipRootVerb bool) error {
@@ -379,21 +440,28 @@ func runShow(c *cli.Context, configDirs []string, target string) error {
 	pathFlag := c.Bool("path")
 	jsonFlag := c.Bool("json")
 
-	// Parse arguments flexibly so flags can follow positional target (e.g. `turn show momenu --raw`)
-	args := c.Args().Slice()
-	for _, arg := range args {
-		switch arg {
-		case "-r", "--raw":
-			rawFlag = true
-		case "-p", "--path":
-			pathFlag = true
-		case "--json":
-			jsonFlag = true
-		default:
-			if !strings.HasPrefix(arg, "-") && target == "" {
-				target = arg
-			}
-		}
+	positionals, vals, bools, err := parseTrailingArgs(
+		c.Args().Slice(),
+		map[string]string{"config-dir": "config-dir"},
+		map[string]string{"raw": "raw", "r": "raw", "path": "path", "p": "path", "json": "json"},
+	)
+	if err != nil {
+		return err
+	}
+	if bools["raw"] {
+		rawFlag = true
+	}
+	if bools["path"] {
+		pathFlag = true
+	}
+	if bools["json"] {
+		jsonFlag = true
+	}
+	if d, ok := vals["config-dir"]; ok && d != "" {
+		configDirs = resolveConfigDirs(d)
+	}
+	if target == "" && len(positionals) > 0 {
+		target = positionals[0]
 	}
 
 	if target == "" {
@@ -525,34 +593,32 @@ func runSnippet(c *cli.Context, configDirs []string, target string) error {
 	copyClipboard := c.Bool("clipboard")
 	forceStdout := c.Bool("stdout")
 
-	// Parse arguments flexibly so flags can follow positional target (e.g. `turn snippet <ws> -w`)
-	args := c.Args().Slice()
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		switch {
-		case arg == "-w" || arg == "--write":
-			writeToFile = true
-		case arg == "-c" || arg == "--clipboard":
-			copyClipboard = true
-		case arg == "--stdout":
-			forceStdout = true
-		case arg == "-f" || arg == "--file":
-			if i+1 < len(args) {
-				targetFile = args[i+1]
-				writeToFile = true
-				i++
-			}
-		case strings.HasPrefix(arg, "-f="):
-			targetFile = strings.TrimPrefix(arg, "-f=")
-			writeToFile = true
-		case strings.HasPrefix(arg, "--file="):
-			targetFile = strings.TrimPrefix(arg, "--file=")
-			writeToFile = true
-		case !strings.HasPrefix(arg, "-"):
-			if target == "" {
-				target = arg
-			}
-		}
+	positionals, vals, bools, err := parseTrailingArgs(
+		c.Args().Slice(),
+		map[string]string{"file": "file", "f": "file", "config-dir": "config-dir"},
+		map[string]string{"write": "write", "w": "write", "clipboard": "clipboard", "c": "clipboard", "stdout": "stdout"},
+	)
+	if err != nil {
+		return err
+	}
+	if bools["write"] {
+		writeToFile = true
+	}
+	if bools["clipboard"] {
+		copyClipboard = true
+	}
+	if bools["stdout"] {
+		forceStdout = true
+	}
+	if f, ok := vals["file"]; ok {
+		targetFile = f
+		writeToFile = true
+	}
+	if d, ok := vals["config-dir"]; ok && d != "" {
+		configDirs = resolveConfigDirs(d)
+	}
+	if target == "" && len(positionals) > 0 {
+		target = positionals[0]
 	}
 
 	if target == "" {
@@ -614,52 +680,54 @@ func runSnippet(c *cli.Context, configDirs []string, target string) error {
 }
 
 func runExample(c *cli.Context) error {
-	var exampleDirs []string
-	if dir := c.String("config-dir"); dir != "" {
-		if filepath.Base(dir) == "examples" {
-			exampleDirs = append(exampleDirs, dir)
-		} else {
-			exampleDirs = append(exampleDirs, filepath.Join(dir, "examples"))
-		}
-	}
-
 	copyFlag := c.Bool("copy")
 	asName := c.String("as")
 	forceFlag := c.Bool("force")
 	allFlag := c.Bool("all")
 	listFlag := c.Bool("list")
-	target := c.Args().First()
+	configDir := c.String("config-dir")
 
-	// Parse arguments flexibly so flags can follow positional target (e.g. `turn example fullstack --copy`)
-	args := c.Args().Slice()
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		switch {
-		case arg == "-c" || arg == "--copy":
-			copyFlag = true
-		case arg == "-f" || arg == "--force":
-			forceFlag = true
-		case arg == "-l" || arg == "--list":
-			listFlag = true
-		case arg == "--all":
-			allFlag = true
-		case arg == "-a" || arg == "--as":
-			if i+1 < len(args) {
-				asName = args[i+1]
-				copyFlag = true
-				i++
-			}
-		case strings.HasPrefix(arg, "-a="):
-			asName = strings.TrimPrefix(arg, "-a=")
-			copyFlag = true
-		case strings.HasPrefix(arg, "--as="):
-			asName = strings.TrimPrefix(arg, "--as=")
-			copyFlag = true
-		case !strings.HasPrefix(arg, "-"):
-			if target == "" {
-				target = arg
-			}
+	positionals, vals, bools, err := parseTrailingArgs(
+		c.Args().Slice(),
+		map[string]string{"as": "as", "a": "as", "config-dir": "config-dir"},
+		map[string]string{"copy": "copy", "c": "copy", "force": "force", "f": "force", "list": "list", "l": "list", "all": "all"},
+	)
+	if err != nil {
+		return err
+	}
+	if bools["copy"] {
+		copyFlag = true
+	}
+	if bools["force"] {
+		forceFlag = true
+	}
+	if bools["list"] {
+		listFlag = true
+	}
+	if bools["all"] {
+		allFlag = true
+	}
+	if a, ok := vals["as"]; ok {
+		asName = a
+		copyFlag = true
+	}
+	if d, ok := vals["config-dir"]; ok && d != "" {
+		configDir = d
+	}
+
+	var exampleDirs []string
+	if configDir != "" {
+		expanded := config.ExpandPath(configDir)
+		if filepath.Base(expanded) == "examples" {
+			exampleDirs = append(exampleDirs, expanded)
+		} else {
+			exampleDirs = append(exampleDirs, filepath.Join(expanded, "examples"))
 		}
+	}
+
+	target := ""
+	if len(positionals) > 0 {
+		target = positionals[0]
 	}
 
 	if allFlag {
@@ -772,7 +840,7 @@ func runUpdate(c *cli.Context, configDirs []string) error {
 	return updater.ApplyUpdate(force)
 }
 
-func runInit() error {
+func runInit(cmds []*cli.Command) error {
 	exeDir := ""
 	if turnHome := os.Getenv("TURN_HOME"); turnHome != "" {
 		exeDir = filepath.Join(config.ExpandPath(turnHome), "bin")
@@ -784,6 +852,23 @@ func runInit() error {
 	}
 
 	safeExeDir := "'" + strings.ReplaceAll(exeDir, "'", `'\''`) + "'"
+
+	var passthroughNames []string
+	var zshLines []string
+	var bashWords []string
+
+	for _, cmd := range cmds {
+		bashWords = append(bashWords, cmd.Name)
+		if cmd.Name != "on" {
+			passthroughNames = append(passthroughNames, cmd.Name)
+		}
+		escapedUsage := strings.ReplaceAll(cmd.Usage, "'", `'\''`)
+		zshLines = append(zshLines, fmt.Sprintf("            '%s:%s'", cmd.Name, escapedUsage))
+	}
+
+	passthroughPattern := strings.Join(passthroughNames, "|") + "|help|-h|--help|-v|--version"
+	zshCmdBlock := strings.Join(zshLines, "\n")
+	bashSubcommands := strings.Join(bashWords, " ") + " --help --new-window -w --service -s --skip-active --dry-run"
 
 	script := fmt.Sprintf(`# Turn — macOS Terminal Workspace Launcher & Port Manager
 # https://github.com/dhanuprys/turn
@@ -798,27 +883,33 @@ fi
 
 turn() {
     local cmd="$1"
-    if [ "$cmd" = "on" ] || [ "$cmd" = "boot" ] || [ "$cmd" = "start" ] || [ "$cmd" = "up" ]; then
-        shift
-        local target_dir
-        target_dir="$(command turn on "$@")"
-        local ret=$?
-        if [ $ret -eq 0 ] && [ -n "$target_dir" ] && [ -d "$target_dir" ]; then
-            cd "$target_dir"
-        fi
-        return $ret
-    fi
-
     case "$cmd" in
-        off|stop|down)
+        on)
             shift
-            command turn off "$@"
+            local target_dir
+            target_dir="$(command turn on "$@")"
+            local ret=$?
+            if [ $ret -eq 0 ] && [ -n "$target_dir" ] && [ -d "$target_dir" ]; then
+                cd "$target_dir"
+            fi
+            return $ret
             ;;
-        ports|-p|--ports|status|list|-l|--list|ls|check|-c|--check|show|inspect|cat|info|view|next-port|free-port|allocate|snippet|prompt|example|examples|config|init|update|upgrade|uninstall|help|-h|--help|-v|--version|version)
+        %s)
             command turn "$@"
             ;;
         "")
             command turn --help
+            ;;
+        -*)
+            local out
+            out="$(command turn "$@")"
+            local ret=$?
+            if [ $ret -eq 0 ] && [ -n "$out" ] && [ -d "$out" ]; then
+                cd "$out"
+            elif [ -n "$out" ]; then
+                printf '%%s\n' "$out"
+            fi
+            return $ret
             ;;
         *)
             local target_dir
@@ -832,39 +923,6 @@ turn() {
     esac
 }
 
-# Backward compatibility aliases
-boot() {
-    case "$1" in
-        -l|--list|list|ls)
-            turn list "${@:2}"
-            ;;
-        -p|--ports|ports|status)
-            turn ports "${@:2}"
-            ;;
-        -c|--check|check)
-            shift
-            turn check "$@"
-            ;;
-        show|inspect|cat|info|view)
-            turn "$@"
-            ;;
-        -s|--stop|stop|off|down)
-            shift
-            turn off "$@"
-            ;;
-        -h|--help|help)
-            turn --help
-            ;;
-        *)
-            turn on "$@"
-            ;;
-    esac
-}
-
-boot-config() {
-    turn config "$@"
-}
-
 # Zsh auto-completion
 if [ -n "$ZSH_VERSION" ]; then
     _turn_completion() {
@@ -872,26 +930,11 @@ if [ -n "$ZSH_VERSION" ]; then
         workspaces=(${(f)"$(turn list --raw 2>/dev/null)"})
 
         subcommands=(
-            'on:Boot workspace services in Terminal tabs and cd to root'
-            'off:Gracefully stop active processes on workspace ports'
-            'ports:Display global port allocation map and detect collisions'
-            'status:Display global port allocation map and detect collisions'
-            'check:Audit port availability and conflicts for a workspace'
-            'show:Inspect raw configuration, file path, or JSON for a workspace'
-            'inspect:Inspect raw configuration, file path, or JSON for a workspace'
-            'list:List all available workspace configurations'
-            'next-port:Allocate clean, conflict-free ports from safe band (20000-29999)'
-            'snippet:Inject or generate architecture snippet for AI coding agents'
-            'prompt:Inject or generate architecture snippet for AI coding agents'
-            'example:Inspect, list, or copy starter workspace templates'
-            'examples:Inspect, list, or copy starter workspace templates'
-            'config:Open ~/.config/turn in editor or IDE'
-            'update:Update Turn to latest release from GitHub'
-            'uninstall:Uninstall Turn, clean shell profiles, and remove binaries'
+%s
             '-w:Open in dedicated new Terminal window'
             '--new-window:Open in dedicated new Terminal window'
-            '--service:Run or target only specific service(s) by name, ID, dir, or port'
-            '--only:Alias for --service'
+            '-s:Target only specific service(s) by name, ID, dir, or port'
+            '--service:Target only specific service(s) by name, ID, dir, or port'
             '--skip-active:Skip launching services that are already running'
             '--dry-run:Preview AppleScript commands without executing'
             '-h:Display help'
@@ -907,7 +950,7 @@ if [ -n "$ZSH_VERSION" ]; then
         local cmd="${words[2]}"
         if (( CURRENT == 3 )); then
             case "$cmd" in
-                on|boot|start|up|off|stop|down|check|-c|--check|show|inspect|cat|info|view|snippet|prompt)
+                on|off|check|show|snippet)
                     _describe -t workspaces 'available workspaces' workspaces
                     return 0
                     ;;
@@ -922,7 +965,7 @@ if [ -n "$ZSH_VERSION" ]; then
         elif (( CURRENT >= 4 )); then
             local ws=""
             case "$cmd" in
-                on|boot|start|up|off|stop|down|check|-c|--check)
+                on|off|check)
                     ws="${words[3]}"
                     ;;
                 *)
@@ -940,7 +983,7 @@ if [ -n "$ZSH_VERSION" ]; then
     }
 
     if (( $+functions[compdef] )); then
-        compdef _turn_completion turn boot activator 2>/dev/null || true
+        compdef _turn_completion turn 2>/dev/null || true
     fi
 fi
 
@@ -951,33 +994,33 @@ if [ -n "$BASH_VERSION" ]; then
         cur="${COMP_WORDS[COMP_CWORD]}"
         prev="${COMP_WORDS[COMP_CWORD-1]}"
         cmd="${COMP_WORDS[1]}"
-        local subcommands="on off ports status check show inspect list next-port snippet prompt example examples config update uninstall init --help --new-window -w --service --only -o --skip-active --dry-run"
+        local subcommands="%s"
         if [ "$COMP_CWORD" -eq 1 ]; then
             local workspaces
             workspaces="$(turn list --raw 2>/dev/null)"
             COMPREPLY=($(compgen -W "${subcommands} ${workspaces}" -- "$cur"))
         elif [ "$COMP_CWORD" -eq 2 ]; then
             case "$prev" in
-                on|boot|start|up|off|stop|down|check|show|inspect|cat|info|view|snippet|prompt)
+                on|off|check|show|snippet)
                     local workspaces
                     workspaces="$(turn list --raw 2>/dev/null)"
                     COMPREPLY=($(compgen -W "${workspaces}" -- "$cur"))
                     ;;
-                example|examples)
+                example)
                     COMPREPLY=($(compgen -W "fullstack microservices" -- "$cur"))
                     ;;
                 *)
                     local services
                     services="$(turn list --services "$prev" --raw 2>/dev/null)"
                     if [ -n "$services" ]; then
-                        COMPREPLY=($(compgen -W "${services} --service --only --skip-active --dry-run -w" -- "$cur"))
+                        COMPREPLY=($(compgen -W "${services} --service -s --skip-active --dry-run -w" -- "$cur"))
                     fi
                     ;;
             esac
         else
             local ws=""
             case "$cmd" in
-                on|boot|start|up|off|stop|down|check)
+                on|off|check)
                     ws="${COMP_WORDS[2]}"
                     ;;
                 *)
@@ -987,46 +1030,48 @@ if [ -n "$BASH_VERSION" ]; then
             if [ -n "$ws" ]; then
                 local services
                 services="$(turn list --services "$ws" --raw 2>/dev/null)"
-                COMPREPLY=($(compgen -W "${services} --service --only --skip-active --dry-run -w" -- "$cur"))
+                COMPREPLY=($(compgen -W "${services} --service -s --skip-active --dry-run -w" -- "$cur"))
             fi
         fi
     }
-    complete -F _turn_bash_completion turn boot activator 2>/dev/null || true
+    complete -F _turn_bash_completion turn 2>/dev/null || true
 fi
-`, safeExeDir)
+`, safeExeDir, passthroughPattern, zshCmdBlock, bashSubcommands)
 
 	fmt.Print(script)
 	return nil
 }
 
-func main() {
+func buildApp() *cli.App {
 	cli.AppHelpTemplate = fmt.Sprintf(`%s╭─ ⚡ Turn — macOS Terminal Workspace Engine (v{{.Version}}) ───────────────────────╮
 │  {{.Usage}}                                                           │
 ╰────────────────────────────────────────────────────────────────────────╯%s
 
 %sUSAGE%s
   turn on <workspace> [service...] [flags]   Boot all or selected services
+  turn <workspace> [service...] [flags]      Shorthand for 'turn on'
   turn off <workspace> [service...] [flags]  Gracefully stop services
   turn <command> [arguments...]
 
-%sCORE COMMANDS%s
-  %son, boot%s            Boot workspace services and redirect shell
-  %soff, stop%s           Gracefully terminate services on workspace ports
-  %scheck, -c%s           Audit port availability and detect conflicts
-  %sshow, inspect%s       Inspect workspace configuration, YAML, or path
-  %slist, ls%s            List all registered workspace profiles
-  %sports, status%s       Display global port allocation & conflict matrix
-  %snext-port%s           Allocate clean, conflict-free port (20000-29999)
-  %ssnippet%s             Generate AI coding agent architecture snippet
-  %sexample%s             Inspect or copy workspace starter templates
-  %sconfig%s              Open ~/.config/turn in your editor
-  %supdate%s              Update Turn to the latest version
-  %sinit%s                Emit shell integration for ~/.zshrc or ~/.bashrc
-  %suninstall%s           Uninstall Turn and clean shell integration
+%sCOMMANDS%s
+  %son%s             Boot workspace services and cd to project root
+  %soff%s            Gracefully stop active services on workspace ports
+  %scheck%s          Audit port availability and detect conflicts
+  %sports%s          Display global port allocation & collision matrix
+  %slist%s           List all registered workspace profiles
+  %sshow%s           Inspect workspace configuration, YAML, or path
+  %snext-port%s      Allocate clean, conflict-free port (20000-29999)
+  %ssnippet%s        Generate AI coding agent architecture snippet
+  %sexample%s        Inspect or copy workspace starter templates
+  %sconfig%s         Open ~/.config/turn in your editor
+  %supdate%s         Update Turn to the latest version
+  %sinit%s           Emit shell integration for ~/.zshrc or ~/.bashrc
+  %suninstall%s      Uninstall Turn and clean shell integration
 
 %sGLOBAL FLAGS%s
   -w, --new-window        Launch tabs in a dedicated new Terminal window
-  --service, --only       Run or target only specific service(s) (repeatable/comma-separated)
+  -s, --service <name>    Target only specific service(s) (repeatable/comma-separated)
+  --skip-active           Skip launching services that are already running
   --dry-run               Preview AppleScript commands without launching
   --config-dir <dir>      Override workspace configuration directory
   -v, --version           Print Turn version
@@ -1038,9 +1083,9 @@ func main() {
 		ui.Green+ui.Bold, ui.Reset,
 		ui.Amber+ui.Bold, ui.Reset,
 		ui.Sky+ui.Bold, ui.Reset,
-		ui.Violet+ui.Bold, ui.Reset,
-		ui.Mint+ui.Bold, ui.Reset,
 		ui.Cyan+ui.Bold, ui.Reset,
+		ui.Mint+ui.Bold, ui.Reset,
+		ui.Violet+ui.Bold, ui.Reset,
 		ui.Violet+ui.Bold, ui.Reset,
 		ui.Sky+ui.Bold, ui.Reset,
 		ui.Mint+ui.Bold, ui.Reset,
@@ -1052,7 +1097,8 @@ func main() {
 		ui.Bold+ui.Violet, ui.Reset,
 	)
 
-	app := &cli.App{
+	var app *cli.App
+	app = &cli.App{
 		Name:    "turn",
 		Version: "1.0.0",
 		Usage:   "High-performance macOS workspace launcher, development orchestrator & port manager",
@@ -1060,21 +1106,13 @@ func main() {
 			"audits network ports concurrently, prevents address collisions, and provides deterministic\n" +
 			"project context to AI coding agents (OpenCode, Claude Code, Cursor, Copilot).",
 		Flags: []cli.Flag{
-			&cli.StringFlag{
-				Name:    "config-dir",
-				Usage:   "Directory containing workspace YAML configs (default: ~/.config/turn/projects)",
-				EnvVars: []string{"TURN_CONFIG_DIR", "ACTIVATOR_CONFIG_DIR"},
-			},
+			configDirFlag(),
 			&cli.BoolFlag{
 				Name:    "new-window",
 				Aliases: []string{"w"},
 				Usage:   "Launch workspace services in a dedicated new macOS Terminal window",
 			},
-			&cli.StringSliceFlag{
-				Name:    "service",
-				Aliases: []string{"only", "o"},
-				Usage:   "Run or target only specific service(s) by name, ID, directory, or port",
-			},
+			serviceFlag("Run or target only specific service(s) by name, ID, directory, or port"),
 			&cli.BoolFlag{
 				Name:  "skip-active",
 				Usage: "Skip launching services that are already running for this workspace",
@@ -1083,51 +1121,22 @@ func main() {
 				Name:  "dry-run",
 				Usage: "Preview generated AppleScript commands and paths without executing",
 			},
-			&cli.BoolFlag{
-				Name:    "list",
-				Aliases: []string{"l"},
-				Usage:   "List all registered workspaces (pass --raw for machine-readable keys)",
-			},
-			&cli.BoolFlag{
-				Name:    "ports",
-				Aliases: []string{"p"},
-				Usage:   "Display global port allocation map, active listeners, and multi-workspace collisions",
-			},
-			&cli.StringFlag{
-				Name:    "check",
-				Aliases: []string{"c"},
-				Usage:   "Check port availability and identify process conflicts for a workspace",
-			},
-			&cli.StringFlag{
-				Name:    "stop",
-				Aliases: []string{"s"},
-				Usage:   "Gracefully terminate running services listening on workspace ports",
-			},
 		},
 		Commands: []*cli.Command{
 			{
 				Name:      "on",
-				Aliases:   []string{"boot", "start", "up"},
 				Usage:     "Boot workspace services in macOS Terminal tabs and cd shell to project root",
 				ArgsUsage: "<workspace> [service...]",
 				Description: "Loads the workspace profile from ~/.config/turn/projects/<workspace>.yaml, checks for port conflicts,\n" +
 					"and spawns all services (or only selected ones) in dedicated Terminal.app tabs in a single batch.",
 				Flags: []cli.Flag{
-					&cli.StringFlag{
-						Name:    "config-dir",
-						Usage:   "Directory containing workspace YAML configs (default: ~/.config/turn/projects)",
-						EnvVars: []string{"TURN_CONFIG_DIR", "ACTIVATOR_CONFIG_DIR"},
-					},
+					configDirFlag(),
 					&cli.BoolFlag{
 						Name:    "new-window",
 						Aliases: []string{"w"},
 						Usage:   "Launch tabs in a dedicated new Terminal window",
 					},
-					&cli.StringSliceFlag{
-						Name:    "service",
-						Aliases: []string{"s", "only", "o"},
-						Usage:   "Launch only specific service(s) by name, ID, directory, or port (repeatable or comma-separated)",
-					},
+					serviceFlag("Launch only specific service(s) by name, ID, directory, or port (repeatable or comma-separated)"),
 					&cli.BoolFlag{
 						Name:  "skip-active",
 						Usage: "Skip launching services that are already running for this workspace",
@@ -1143,22 +1152,13 @@ func main() {
 			},
 			{
 				Name:      "off",
-				Aliases:   []string{"stop", "down"},
 				Usage:     "Gracefully terminate running services listening on workspace ports",
 				ArgsUsage: "<workspace> [service...]",
 				Description: "Finds all active process listeners bound to ports declared in the workspace configuration\n" +
 					"and sends SIGTERM (with SIGKILL escalation). Foreign processes are skipped unless --force is given.",
 				Flags: []cli.Flag{
-					&cli.StringFlag{
-						Name:    "config-dir",
-						Usage:   "Directory containing workspace YAML configs (default: ~/.config/turn/projects)",
-						EnvVars: []string{"TURN_CONFIG_DIR", "ACTIVATOR_CONFIG_DIR"},
-					},
-					&cli.StringSliceFlag{
-						Name:    "service",
-						Aliases: []string{"s", "only", "o"},
-						Usage:   "Stop only specific service(s) by name, ID, directory, or port (repeatable or comma-separated)",
-					},
+					configDirFlag(),
+					serviceFlag("Stop only specific service(s) by name, ID, directory, or port (repeatable or comma-separated)"),
 					&cli.BoolFlag{
 						Name:    "force",
 						Aliases: []string{"f"},
@@ -1170,21 +1170,29 @@ func main() {
 				},
 			},
 			{
-				Name:    "ports",
-				Aliases: []string{"status", "-p", "--ports"},
-				Usage:   "Display global port allocation map, active listeners, and detect cross-workspace collisions",
-				Description: "Concurrently scans every port configured across all workspace YAML files using TCP loopback probes\n" +
-					"(~15ms total scan time) and identifies listening PIDs and command names.",
+				Name:        "check",
+				Usage:       "Audit port availability and detect process conflicts for a specific workspace",
+				ArgsUsage:   "<workspace> [service...]",
+				Description: "Verifies whether each service port in the target workspace (or selected services) is free or already bound by an active process.",
 				Flags: []cli.Flag{
-					&cli.StringFlag{
-						Name:    "config-dir",
-						Usage:   "Directory containing workspace YAML configs (default: ~/.config/turn/projects)",
-						EnvVars: []string{"TURN_CONFIG_DIR", "ACTIVATOR_CONFIG_DIR"},
-					},
+					configDirFlag(),
+					serviceFlag("Check only specific service(s) by name, ID, directory, or port (repeatable or comma-separated)"),
+				},
+				Action: func(c *cli.Context) error {
+					return runCheck(c, getConfigDirs(c), "")
+				},
+			},
+			{
+				Name:  "ports",
+				Usage: "Display global port allocation map, active listeners, and detect cross-workspace collisions",
+				Description: "Concurrently scans every port configured across all workspace YAML files\n" +
+					"and identifies listening PIDs, command names, and collisions.",
+				Flags: []cli.Flag{
+					configDirFlag(),
 					&cli.BoolFlag{
 						Name:    "conflicts",
 						Aliases: []string{"c"},
-						Usage:   "Show only ports that are in conflict (declared by multiple workspaces)",
+						Usage:   "Show only ports that are in conflict (declared by multiple workspaces or restricted)",
 					},
 				},
 				Action: func(c *cli.Context) error {
@@ -1192,35 +1200,32 @@ func main() {
 				},
 			},
 			{
-				Name:        "check",
-				Aliases:     []string{"-c", "--check"},
-				Usage:       "Audit port availability and detect process conflicts for a specific workspace",
-				ArgsUsage:   "<workspace> [service...]",
-				Description: "Verifies whether each service port in the target workspace (or selected services) is free or already bound by an active process.",
+				Name:        "list",
+				Usage:       "List all available workspace configurations",
+				Description: "Scans ~/.config/turn/projects and displays registered workspace keys with usage hints.",
 				Flags: []cli.Flag{
-					&cli.StringFlag{
-						Name:    "config-dir",
-						Usage:   "Directory containing workspace YAML configs (default: ~/.config/turn/projects)",
-						EnvVars: []string{"TURN_CONFIG_DIR", "ACTIVATOR_CONFIG_DIR"},
+					configDirFlag(),
+					&cli.BoolFlag{
+						Name:  "raw",
+						Usage: "Print only workspace keys (one per line) for shell scripting or piping",
 					},
-					&cli.StringSliceFlag{
-						Name:    "service",
-						Aliases: []string{"s", "only", "o"},
-						Usage:   "Check only specific service(s) by name, ID, directory, or port (repeatable or comma-separated)",
+					&cli.StringFlag{
+						Name:  "services",
+						Usage: "Print service identifiers for a specific workspace (one per line)",
 					},
 				},
 				Action: func(c *cli.Context) error {
-					return runCheck(c, getConfigDirs(c), "")
+					return runList(c, getConfigDirs(c))
 				},
 			},
 			{
 				Name:      "show",
-				Aliases:   []string{"inspect", "info", "cat", "view"},
 				Usage:     "Inspect raw YAML configuration, file path, or JSON for a workspace",
 				ArgsUsage: "<workspace>",
 				Description: "Displays the workspace's YAML configuration with syntax styling and metadata,\n" +
 					"or outputs raw YAML / JSON / file path for scripting and piping.",
 				Flags: []cli.Flag{
+					configDirFlag(),
 					&cli.BoolFlag{
 						Name:    "raw",
 						Aliases: []string{"r"},
@@ -1237,40 +1242,16 @@ func main() {
 					},
 				},
 				Action: func(c *cli.Context) error {
-					return runShow(c, getConfigDirs(c), getFirstTarget(c))
+					return runShow(c, getConfigDirs(c), "")
 				},
 			},
 			{
-				Name:        "list",
-				Aliases:     []string{"ls", "-l", "--list"},
-				Usage:       "List all available workspace configurations",
-				Description: "Scans ~/.config/turn/projects and displays registered workspace keys with usage hints.",
-				Flags: []cli.Flag{
-					&cli.StringFlag{
-						Name:    "config-dir",
-						Usage:   "Directory containing workspace YAML configs (default: ~/.config/turn/projects)",
-						EnvVars: []string{"TURN_CONFIG_DIR", "ACTIVATOR_CONFIG_DIR"},
-					},
-					&cli.BoolFlag{
-						Name:  "raw",
-						Usage: "Print only workspace keys (one per line) for shell scripting or piping",
-					},
-					&cli.StringFlag{
-						Name:  "services",
-						Usage: "Print service identifiers for a specific workspace (one per line)",
-					},
-				},
-				Action: func(c *cli.Context) error {
-					return runList(c, getConfigDirs(c))
-				},
-			},
-			{
-				Name:    "next-port",
-				Aliases: []string{"free-port", "allocate"},
-				Usage:   "Find and allocate clean, conflict-free ports from the safe developer range (20000-29999)",
+				Name:  "next-port",
+				Usage: "Find and allocate clean, conflict-free ports from the safe developer range (20000-29999)",
 				Description: "Scans the safe developer port band (20000-29999), excluding ports already declared in any workspace config,\n" +
 					"system/infrastructure blacklist ports, and active socket listeners. Perfect for configuring .env files.",
 				Flags: []cli.Flag{
+					configDirFlag(),
 					&cli.IntFlag{
 						Name:    "count",
 						Aliases: []string{"n"},
@@ -1296,6 +1277,11 @@ func main() {
 						Name:  "json",
 						Usage: "Output allocated ports as a JSON array for automated scripting",
 					},
+					&cli.BoolFlag{
+						Name:    "quiet",
+						Aliases: []string{"q"},
+						Usage:   "Print only port numbers without summary card",
+					},
 				},
 				Action: func(c *cli.Context) error {
 					return runNextPort(c, getConfigDirs(c))
@@ -1303,12 +1289,12 @@ func main() {
 			},
 			{
 				Name:      "snippet",
-				Aliases:   []string{"prompt"},
 				Usage:     "Generate Markdown project & port documentation snippet for AI coding agents",
 				ArgsUsage: "<workspace>",
 				Description: "Generates formatted Markdown detailing the workspace services, assigned ports, and runtime guidelines\n" +
 					"bounded by <!-- turn:start --> and <!-- turn:end --> tags. Can write directly to AGENTS.md or copy to clipboard.",
 				Flags: []cli.Flag{
+					configDirFlag(),
 					&cli.BoolFlag{
 						Name:    "write",
 						Aliases: []string{"w"},
@@ -1330,17 +1316,17 @@ func main() {
 					},
 				},
 				Action: func(c *cli.Context) error {
-					return runSnippet(c, getConfigDirs(c), c.Args().First())
+					return runSnippet(c, getConfigDirs(c), "")
 				},
 			},
 			{
 				Name:      "example",
-				Aliases:   []string{"examples"},
 				Usage:     "Inspect, list, or copy starter workspace configuration templates",
 				ArgsUsage: "[name]",
 				Description: "Turn provides built-in starter templates (fullstack, microservices). View templates or copy\n" +
 					"them directly into ~/.config/turn/projects/<name>.yaml to create new workspaces rapidly.",
 				Flags: []cli.Flag{
+					configDirFlag(),
 					&cli.BoolFlag{
 						Name:    "copy",
 						Aliases: []string{"c"},
@@ -1372,7 +1358,6 @@ func main() {
 			},
 			{
 				Name:        "config",
-				Aliases:     []string{"edit"},
 				Usage:       "Open user workspace configurations in editor or IDE (~/.config/turn)",
 				Description: "Launches ~/.config/turn using $EDITOR, agy-ide, code, or open.",
 				Action: func(c *cli.Context) error {
@@ -1380,12 +1365,12 @@ func main() {
 				},
 			},
 			{
-				Name:    "update",
-				Aliases: []string{"upgrade"},
-				Usage:   "Update Turn to the latest release from GitHub",
+				Name:  "update",
+				Usage: "Update Turn to the latest release from GitHub",
 				Description: "Checks GitHub for newer commits (git clone) or release assets (standalone binary) and performs\n" +
 					"safe atomic update.",
 				Flags: []cli.Flag{
+					configDirFlag(),
 					&cli.BoolFlag{
 						Name:    "check",
 						Aliases: []string{"c"},
@@ -1408,12 +1393,11 @@ func main() {
 				},
 			},
 			{
-				Name:  "init",
-				Usage: "Emit shell integration script for ~/.zshrc or ~/.bashrc (auto-completion & directory tracking)",
-				Description: "Prints shell functions enabling 'turn on' to change working directories, backward-compatible 'boot'\n" +
-					"aliases, and rich tab-completions for Zsh and Bash.",
+				Name:        "init",
+				Usage:       "Emit shell integration script for ~/.zshrc or ~/.bashrc (auto-completion & directory tracking)",
+				Description: "Prints shell functions enabling 'turn on' to change working directories and tab-completions for Zsh and Bash.",
 				Action: func(c *cli.Context) error {
-					return runInit()
+					return runInit(app.Commands)
 				},
 			},
 			{
@@ -1449,40 +1433,13 @@ func main() {
 		Action: func(c *cli.Context) error {
 			dirs := getConfigDirs(c)
 
-			if c.Bool("list") {
-				return runList(c, dirs)
-			}
-			if c.Bool("ports") {
-				return runPorts(c, dirs)
-			}
-			if target := c.String("check"); target != "" {
-				return runCheck(c, dirs, target)
-			}
-			if target := c.String("stop"); target != "" {
-				return runOff(c, dirs, target)
-			}
-
 			if target := getFirstTarget(c); target != "" {
-				switch target {
-				case "ports", "status":
-					return runPorts(c, dirs)
-				case "list", "ls":
-					return runList(c, dirs)
-				case "next-port", "free-port", "allocate":
-					return runNextPort(c, dirs)
-				case "snippet", "prompt":
-					return runSnippet(c, dirs, c.Args().Get(1))
-				case "example", "examples":
-					return runExample(c)
-				case "config", "edit":
-					return runConfig()
-				case "update", "upgrade":
-					return runUpdate(c, dirs)
-				case "init":
-					return runInit()
-				default:
-					return runOn(c, dirs, "", true)
+				if target != "on" {
+					if sub := c.App.Command(target); sub != nil {
+						return sub.Run(c, c.Args().Slice()...)
+					}
 				}
+				return runOn(c, dirs, "", true)
 			}
 
 			if len(c.StringSlice("service")) > 0 {
@@ -1492,7 +1449,11 @@ func main() {
 			return cli.ShowAppHelp(c)
 		},
 	}
+	return app
+}
 
+func main() {
+	app := buildApp()
 	if err := app.Run(os.Args); err != nil {
 		fmt.Fprintf(os.Stderr, "%s✖ Error:%s %s\n", ui.Red, ui.Reset, err.Error())
 		os.Exit(1)

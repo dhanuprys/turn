@@ -341,13 +341,11 @@ func applyGitUpdate(repoDir string, force bool) error {
 		if err := buildCmd.Run(); err != nil {
 			return fmt.Errorf("failed to recompile binary: %w", err)
 		}
-		_ = os.Symlink("turn", filepath.Join(binDir, "activator"))
 	} else {
 		fmt.Fprintf(os.Stderr, "  %s► Go not found. Downloading precompiled release binary...%s\n", ui.Yellow, ui.Reset)
 		if err := DownloadReleaseBinary(turnBin, runtime.GOOS, runtime.GOARCH); err != nil {
 			return fmt.Errorf("failed to download release binary: %w", err)
 		}
-		_ = os.Symlink("turn", filepath.Join(binDir, "activator"))
 	}
 
 	_ = os.Remove(GetUpdateAvailableFile())
