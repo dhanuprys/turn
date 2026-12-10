@@ -16,7 +16,7 @@ func TestPrintList(t *testing.T) {
 		{Key: "stemsifast/all", Name: "STEMSIFAST AIO"},
 	}
 
-	PrintList(&buf, workspaces)
+	PrintList(&buf, workspaces, false)
 	out := buf.String()
 
 	if !strings.Contains(out, "Available Workspaces:") {
@@ -27,6 +27,37 @@ func TestPrintList(t *testing.T) {
 	}
 	if !strings.Contains(out, "stemsifast/all") {
 		t.Errorf("expected 'stemsifast/all' in output, got %s", out)
+	}
+}
+
+func TestPrintListWithValidation(t *testing.T) {
+	var buf bytes.Buffer
+	workspaces := []*config.Workspace{
+		{Key: "ok-ws", Name: "OK Workspace", Directory: t.TempDir()},
+		{Key: "missing-ws", Name: "Missing Workspace", Directory: "/__turn_validate_test_missing_dir__"},
+		{Key: "unset-ws", Name: "Unset Workspace"},
+	}
+
+	PrintList(&buf, workspaces, true)
+	out := buf.String()
+
+	if !strings.Contains(out, "MISSING") {
+		t.Errorf("expected MISSING directory status in output, got %s", out)
+	}
+	if !strings.Contains(out, "EXISTS") {
+		t.Errorf("expected EXISTS directory status in output, got %s", out)
+	}
+	if !strings.Contains(out, "<unset>") {
+		t.Errorf("expected <unset> directory status in output, got %s", out)
+	}
+	if !strings.Contains(out, "WORKSPACES WITH MISSING OR INVALID DIRECTORIES") {
+		t.Errorf("expected missing-directory summary in output, got %s", out)
+	}
+	if !strings.Contains(out, "missing-ws") {
+		t.Errorf("expected missing-ws flagged in output, got %s", out)
+	}
+	if !strings.Contains(out, "unset-ws") {
+		t.Errorf("expected unset-ws flagged in output, got %s", out)
 	}
 }
 

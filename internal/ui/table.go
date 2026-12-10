@@ -190,7 +190,9 @@ func PrintPortsTable(w io.Writer, ports []port.PortStatus, conflicts []port.Conf
 }
 
 // PrintList prints all registered workspace keys and quick usage instructions.
-func PrintList(w io.Writer, workspaces []*config.Workspace) {
+// When validateDirs is true, each workspace's configured Directory is checked on disk
+// and a DIRECTORY status column plus a missing-directory summary is shown.
+func PrintList(w io.Writer, workspaces []*config.Workspace, validateDirs bool) {
 	card := NewCard(fmt.Sprintf("📂 Available Workspaces: (%d Registered)", len(workspaces)))
 	card.Width = 98
 
@@ -200,6 +202,12 @@ func PrintList(w io.Writer, workspaces []*config.Workspace) {
 		DarkSlate, Reset)
 
 	card.AddLine(header, divider)
+
+	dirIssues := config.ValidateWorkspaces(workspaces)
+	issueByKey := make(map[string]config.WorkspaceDirIssue)
+	for _, issue := range dirIssues {
+		issueByKey[issue.Key] = issue
+	}
 
 	for _, ws := range workspaces {
 		var portList []string
@@ -223,15 +231,37 @@ func PrintList(w io.Writer, workspaces []*config.Workspace) {
 			svcStr += "s"
 		}
 
-		line := fmt.Sprintf("  %s  %s  %s  %s",
+		dirStatus := ""
+		if validateDirs {
+			if issue, ok := issueByKey[ws.Key]; ok {
+				dirStatus = fmt.Sprintf("%s✖ MISSING%s  %s", Rose+Bold, Reset, issue.Directory)
+			} else if ws.Directory == "" {
+				dirStatus = fmt.Sprintf("%s⚠ UNSET%s", Amber+Bold, Reset)
+			} else {
+				dirStatus = fmt.Sprintf("%s✔ EXISTS%s  %s", Mint+Bold, Reset, ws.Directory)
+			}
+		}
+
+		line := fmt.Sprintf("  %s  %s  %s  %s  %s",
 			PadRight(Green+Bold+ws.Key+Reset, 18),
 			PadRight(White+ws.Name+Reset, 26),
 			PadRight(Slate+svcStr+Reset, 12),
-			PadRight(portStr, 30))
+			PadRight(portStr, 30),
+			dirStatus,
+		)
 		card.AddLine(line)
 	}
 
 	card.Render(w)
+
+	if validateDirs && len(dirIssues) > 0 {
+		fmt.Fprintln(w)
+		fmt.Fprintf(w, "%s⚠ WORKSPACES WITH MISSING OR INVALID DIRECTORIES (%d)%s\n", Rose+Bold, len(dirIssues), Reset)
+		for _, issue := range dirIssues {
+			fmt.Fprintf(w, "  %s•%s %s → %s (%s)%s\n", Rose, Reset, White+issue.Key+Reset, Slate+issue.Directory+Reset, issue.Reason, Reset)
+		}
+		fmt.Fprintf(w, "  %s➜ Fix the 'directory' field in the workspace YAML or remove the stale config.%s\n", Slate, Reset)
+	}
 
 	fmt.Fprintln(w)
 	fmt.Fprintf(w, "%sQUICK ACTIONS%s\n", Bold+Violet, Reset)

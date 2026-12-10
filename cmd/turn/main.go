@@ -431,7 +431,8 @@ func runList(c *cli.Context, configDirs []string) error {
 		return nil
 	}
 
-	ui.PrintList(os.Stdout, workspaces)
+	validateDirs := c.Bool("validate")
+	ui.PrintList(os.Stdout, workspaces, validateDirs)
 	return nil
 }
 
@@ -1200,9 +1201,10 @@ func buildApp() *cli.App {
 				},
 			},
 			{
-				Name:        "list",
-				Usage:       "List all available workspace configurations",
-				Description: "Scans ~/.config/turn/projects and displays registered workspace keys with usage hints.",
+				Name:  "list",
+				Usage: "List all available workspace configurations",
+				Description: "Scans ~/.config/turn/projects and displays registered workspace keys with usage hints.\n" +
+					"Pass --validate to check whether each workspace's configured directory still exists on disk.",
 				Flags: []cli.Flag{
 					configDirFlag(),
 					&cli.BoolFlag{
@@ -1212,6 +1214,10 @@ func buildApp() *cli.App {
 					&cli.StringFlag{
 						Name:  "services",
 						Usage: "Print service identifiers for a specific workspace (one per line)",
+					},
+					&cli.BoolFlag{
+						Name:  "validate",
+						Usage: "Check whether each workspace's configured directory exists on disk and report missing/invalid paths",
 					},
 				},
 				Action: func(c *cli.Context) error {

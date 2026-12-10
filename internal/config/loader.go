@@ -204,3 +204,52 @@ func loadWorkspaceFile(filePath string, key string) (*Workspace, error) {
 
 	return &ws, nil
 }
+
+// WorkspaceDirIssue describes a workspace whose configured Directory is missing or invalid.
+type WorkspaceDirIssue struct {
+	Key       string // workspace key
+	Directory string // expanded directory path from config
+	Reason    string // human-readable reason (e.g. "directory does not exist")
+}
+
+// ValidateWorkspaces checks that each workspace's configured Directory exists on disk.
+// Returns a slice of issues for workspaces with missing, unset, or non-directory paths.
+func ValidateWorkspaces(workspaces []*Workspace) []WorkspaceDirIssue {
+	var issues []WorkspaceDirIssue
+	for _, ws := range workspaces {
+		dir := ws.Directory
+		if dir == "" {
+			issues = append(issues, WorkspaceDirIssue{
+				Key:       ws.Key,
+				Directory: "<unset>",
+				Reason:    "directory not configured",
+			})
+			continue
+		}
+		info, err := os.Stat(dir)
+		if err != nil {
+			if os.IsNotExist(err) {
+				issues = append(issues, WorkspaceDirIssue{
+					Key:       ws.Key,
+					Directory: dir,
+					Reason:    "directory does not exist",
+				})
+			} else {
+				issues = append(issues, WorkspaceDirIssue{
+					Key:       ws.Key,
+					Directory: dir,
+					Reason:    err.Error(),
+				})
+			}
+			continue
+		}
+		if !info.IsDir() {
+			issues = append(issues, WorkspaceDirIssue{
+				Key:       ws.Key,
+				Directory: dir,
+				Reason:    "path is not a directory",
+			})
+		}
+	}
+	return issues
+}

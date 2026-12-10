@@ -169,3 +169,48 @@ services:
 		t.Errorf("expected service directory %q, got %q", expectedDir, ws.Services[0].Directory)
 	}
 }
+
+func TestValidateWorkspaces(t *testing.T) {
+	home, _ := os.UserHomeDir()
+
+	// Create one existing directory and leave others missing
+	existingDir := t.TempDir()
+	missingDir := filepath.Join(home, "Projects", "__turn_validate_test_missing__")
+
+	workspaces := []*Workspace{
+		{Key: "ok-ws", Name: "OK Workspace", Directory: existingDir},
+		{Key: "missing-ws", Name: "Missing Workspace", Directory: missingDir},
+		{Key: "unset-ws", Name: "Unset Workspace", Directory: ""},
+		{Key: "file-ws", Name: "File Not Dir Workspace", Directory: filepath.Join(existingDir, "notadir")},
+	}
+
+	// Make the "file" workspace point at an actual file (not a dir)
+	if err := os.WriteFile(filepath.Join(existingDir, "notadir"), []byte("not a dir"), 0644); err != nil {
+		t.Fatalf("failed to create notadir file: %v", err)
+	}
+
+	issues := ValidateWorkspaces(workspaces)
+
+	// Expect 3 issues: missing, unset, file-not-dir
+	if len(issues) != 3 {
+		t.Fatalf("expected 3 directory issues, got %d: %+v", len(issues), issues)
+	}
+
+	byKey := map[string]WorkspaceDirIssue{}
+	for _, issue := range issues {
+		byKey[issue.Key] = issue
+	}
+
+	if _, ok := byKey["missing-ws"]; !ok {
+		t.Errorf("expected missing-ws to be flagged, got %+v", byKey)
+	}
+	if _, ok := byKey["unset-ws"]; !ok {
+		t.Errorf("expected unset-ws to be flagged, got %+v", byKey)
+	}
+	if _, ok := byKey["file-ws"]; !ok {
+		t.Errorf("expected file-ws to be flagged, got %+v", byKey)
+	}
+	if _, ok := byKey["ok-ws"]; ok {
+		t.Errorf("ok-ws should not be flagged, got %+v", byKey)
+	}
+}

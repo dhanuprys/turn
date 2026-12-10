@@ -59,7 +59,7 @@ source ~/.zshrc
 | `turn off <ws> [service...]` | Stop workspace services (`--force` to also kill foreign processes on declared ports) |
 | `turn check <ws> [service...]` | Audit port availability, running services, collisions, and restricted ports |
 | `turn ports` | Display global port map (`--conflicts` / `-c` to show only collisions, duplicates, or restricted ports) |
-| `turn list` | List registered workspaces (`--raw` for keys, `--services <ws>` for service IDs) |
+| `turn list` | List registered workspaces (`--raw` for keys, `--services <ws>` for service IDs, `--validate` to check directory existence) |
 | `turn show <ws>` | Inspect workspace YAML (`--raw`, `--path`, `--json`) |
 | `turn next-port` | Allocate free ports from `20000–29999` (`-n`, `-c` consecutive, `-s` start, `-r` range, `--json`, `-q`) |
 | `turn snippet <ws>` | Generate AI agent Markdown block (`-w` write `AGENTS.md`, `-f <file>`, `-c` clipboard) |

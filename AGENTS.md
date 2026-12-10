@@ -62,7 +62,7 @@ Use only the canonical command names below (no aliases):
 | `turn off <workspace> [service...]` | Stop active workspace-owned processes (`SIGTERM` → `SIGKILL`). Flags: `-s`/`--service`, `-f`/`--force`, `--config-dir`. |
 | `turn check <workspace> [service...]` | Audit port status (`● RUNNING`, `✖ CONFLICT`, `⚠ COLLISION`, `⚠ RESTRICTED`, `○ FREE`) for a workspace or selected services. |
 | `turn ports` | Global port allocation map & listener table across all workspaces. Pass `--conflicts` (`-c`) to filter to collisions/duplicates/restricted ports. |
-| `turn list` | List registered workspaces. Pass `--raw` for one-per-line keys or `--services <ws>` for service identifiers. |
+| `turn list` | List registered workspaces. Pass `--raw` for one-per-line keys or `--services <ws>` for service identifiers. Pass `--validate` to check each workspace's configured directory exists on disk and report missing/invalid paths. |
 | `turn show <workspace>` | Inspect YAML config with line numbers, or `--raw`, `--path`, `--json`. |
 | `turn next-port` | Allocate conflict-free port(s) from `20000–29999`. Flags: `-n`/`--count`, `-c`/`--consecutive`, `-s`/`--start`, `-r`/`--range`, `--json`, `-q`/`--quiet`. |
 | `turn snippet <workspace>` | Generate AI agent Markdown block (`<!-- turn:start -->` ... `<!-- turn:end -->`). Flags: `-w`/`--write`, `-f`/`--file`, `-c`/`--clipboard`, `--stdout`. |
